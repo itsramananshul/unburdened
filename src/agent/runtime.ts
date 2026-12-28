@@ -1072,7 +1072,7 @@ export interface CreateRuntimeOptions {
 export function bulwarkFromConfig(config: AppConfig, env: EnvMap, fetchImpl?: typeof fetch): BulwarkTagSync | null {
   const b = config.bulwark;
   if (!b || !b.enabled || config.jmap.auth.type !== 'basic') return null;
-  const username = env[config.jmap.auth.userEnv];
+  const username = b.username || env[config.jmap.auth.userEnv];
   const password = env[config.jmap.auth.passEnv];
   if (!username || !password) return null;
   return createBulwarkTagSync({ url: b.url, serverUrl: b.serverUrl, username, password, ...(fetchImpl ? { fetchImpl } : {}) });

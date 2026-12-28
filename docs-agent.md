@@ -247,7 +247,9 @@ Bulwark displays a JMAP keyword `$label:<id>` as a tag. `create_tag` / `add_tag`
   label ids; `search_emails` accepts both `label` (configured label id) and `tag` (`$label:<id>`).
 - **Bulwark's tag list.** For a personal mailbox, Bulwark lists only the tags saved in its own
   settings (`emailKeywords`), not every keyword it finds on mail. With a `bulwark` config section
-  (`{ "url": "https://webmail.example.com" }`, optional `serverUrl`, default `jmap.baseUrl`) and
+  (`{ "url": "https://webmail.example.com" }`, optional `serverUrl`, default `jmap.baseUrl`, and
+  optional `username`, the login exactly as typed into Bulwark, default the JMAP user: Bulwark
+  files settings under that spelling, capitals included) and
   Bulwark's settings sync on (`SETTINGS_SYNC_ENABLED=true` on the Bulwark server), `add_tag`,
   `add_label`, `create_tag` and `bulk_apply` (add_tag / add_label) also add each new `$label:` tag
   (and its parents) to that list (`src/integrations/bulwark.ts`). It signs in to Bulwark with the

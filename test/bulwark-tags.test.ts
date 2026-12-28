@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseConfig } from '../src/config.ts';
 import { createBulwarkTagSync, bulwarkTagLabel, BULWARK_DEFAULT_TAGS } from '../src/integrations/bulwark.ts';
-import { agentRawConfig, fencedJson, setupAgentEnv, type AgentTestEnv } from './helpers/agent-fakes.ts';
+import { bulwarkFromConfig } from '../src/agent/runtime.ts';
+import { agentRawConfig, fencedJson, setupAgentEnv, TEST_JMAP_PASS_ENV, TEST_JMAP_USER_ENV, type AgentTestEnv } from './helpers/agent-fakes.ts';
 import { FakeBulwark, mergeLikeBulwark } from './helpers/fake-bulwark.ts';
 
 const USER = 'owner@example.test';
@@ -138,7 +139,28 @@ test('bulwark tags: labels from ids, and config parsing', () => {
   assert.equal(ok.bulwark.enabled, true);
   assert.equal(ok.bulwark.url, 'https://webmail.example.test');
   assert.equal(ok.bulwark.serverUrl, ok.jmap.baseUrl.replace(/\/+$/, ''));
+  assert.equal(ok.bulwark.username, '');
+  const named = parseConfig({ ...base, bulwark: { url: 'https://webmail.example.test', username: ' Me@Example.test ' } }, { configPath: 'x.json', baseDir: '.' });
+  assert.equal(named.bulwark.username, 'Me@Example.test');
+  assert.throws(() => parseConfig({ ...base, bulwark: { url: 'https://webmail.example.test', username: ' ' } }, { configPath: 'x.json', baseDir: '.' }), /bulwark\.username/);
   assert.equal(parseConfig(base, { configPath: 'x.json', baseDir: '.' }).bulwark.enabled, false);
   assert.throws(() => parseConfig({ ...base, bulwark: { url: 'https://u:p@webmail.example.test' } }, { configPath: 'x.json', baseDir: '.' }), /must not contain credentials/);
   assert.throws(() => parseConfig({ ...base, bulwark: {} }, { configPath: 'x.json', baseDir: '.' }), /bulwark\.url/);
+});
+
+test('bulwark tags: bulwark.username signs in with the spelling Bulwark keeps the settings under', async () => {
+  // Bulwark files settings under the login as typed; here the browser typed capitals.
+  const bw = new FakeBulwark({ username: 'Owner@example.test', password: PASS, serverUrl: JMAP, settings: { emailKeywords: [] } });
+  await bw.start();
+  try {
+    const base = agentRawConfig({ baseUrl: JMAP, username: USER } as any, '.');
+    const env = { [TEST_JMAP_USER_ENV]: USER, [TEST_JMAP_PASS_ENV]: PASS };
+    const plain = bulwarkFromConfig(parseConfig({ ...base, bulwark: { url: bw.url } }, { configPath: 'x.json', baseDir: '.' }), env)!;
+    assert.equal((await plain.ensureTags(['receipts'])).status, 'skipped');
+    const named = bulwarkFromConfig(parseConfig({ ...base, bulwark: { url: bw.url, username: 'Owner@example.test' } }, { configPath: 'x.json', baseDir: '.' }), env)!;
+    assert.deepEqual(await named.ensureTags(['receipts']), { status: 'added', tags: ['receipts'] });
+    assert.deepEqual(ids(bw.settings), ['receipts']);
+  } finally {
+    await bw.stop();
+  }
 });

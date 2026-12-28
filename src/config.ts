@@ -252,6 +252,11 @@ export interface BulwarkConfig {
   url: string;
   /** The JMAP server address as Bulwark knows it; defaults to jmap.baseUrl. */
   serverUrl: string;
+  /**
+   * The login exactly as typed into Bulwark's sign-in page; defaults to the JMAP user.
+   * Bulwark files settings under that spelling, capitals included.
+   */
+  username: string;
 }
 
 export interface AppConfig {
@@ -1520,14 +1525,14 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
   }
 
   // ---- bulwark ----
-  const bulwark: BulwarkConfig = { enabled: false, url: '', serverUrl: '' };
+  const bulwark: BulwarkConfig = { enabled: false, url: '', serverUrl: '', username: '' };
   if (raw.bulwark !== undefined) {
     if (!isObj(raw.bulwark)) {
       errors.push('bulwark must be an object');
     } else {
       const b = raw.bulwark;
       for (const k of Object.keys(b)) {
-        if (!['enabled', 'url', 'serverUrl'].includes(k)) warnings.push(`unknown key bulwark.${k} ignored`);
+        if (!['enabled', 'url', 'serverUrl', 'username'].includes(k)) warnings.push(`unknown key bulwark.${k} ignored`);
       }
       bulwark.enabled = optBool(errors, 'bulwark.enabled', b.enabled, true);
       const checkUrl = (where: string, v: unknown): string => {
@@ -1547,6 +1552,11 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
         bulwark.url = checkUrl('bulwark.url', b.url);
         bulwark.serverUrl = b.serverUrl === undefined ? (jmap?.baseUrl ?? '').replace(/\/+$/, '') : checkUrl('bulwark.serverUrl', b.serverUrl);
         if (!jmap || jmap.auth.type !== 'basic') errors.push('bulwark needs jmap basic auth: the same login signs in to Bulwark');
+        if (b.username !== undefined) {
+          const name = expectString(errors, 'bulwark.username', b.username);
+          if (name !== undefined && !name.trim()) errors.push('bulwark.username must not be empty');
+          else if (name !== undefined) bulwark.username = name.trim();
+        }
       }
     }
   }
