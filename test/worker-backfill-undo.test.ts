@@ -53,7 +53,7 @@ test('backfill --dry-run classifies, stores model output and writes a report wit
   const noLabels = server.addEmail({ from: 'friend@personal.test', subject: 'Hi', text: 'Just saying hi.' });
   const promo = server.addEmail({ from: 'deals@spam.test', subject: 'Big sale', text: 'A spammy promotion.' });
   // Already carries the keyword the classifier would suggest.
-  const already = server.addEmail({ from: 'digest@news.test', subject: 'Old digest', text: 'Your newsletter archive.', keywords: ['$ai/newsletters'] });
+  const already = server.addEmail({ from: 'digest@news.test', subject: 'Old digest', text: 'Your newsletter archive.', keywords: ['$label:newsletters'] });
   const all = [...interviews, ...newsletters, ci, receipt, noLabels, promo, already];
   const before = new Map(all.map((id) => [id, server.snapshot(id)]));
   server.resetMutatingCalls();
@@ -102,11 +102,11 @@ test('backfill --dry-run classifies, stores model output and writes a report wit
   assert.deepEqual(ciPlan.addLabels, [
     { label: 'development/ci-failures', source: 'rule', confidence: 1, ruleId: 'github-ci', reason: 'CI failure notification' },
   ]);
-  assert.deepEqual(ciPlan.addKeywords, ['$ai/development/ci-failures']);
+  assert.deepEqual(ciPlan.addKeywords, ['$label:development/ci-failures']);
   assert.deepEqual(ciPlan.addMailboxPaths, ['AI/Development/CI Failures']);
   const interviewPlan = report.plannedChanges.find((p) => p.emailId === interviews[0])!;
   assert.deepEqual(interviewPlan.addLabels, [{ label: 'career/interviews', source: 'model', confidence: 0.9, reason: 'mentions interview' }]);
-  assert.deepEqual(interviewPlan.addKeywords, ['$ai/career/interviews']);
+  assert.deepEqual(interviewPlan.addKeywords, ['$label:career/interviews']);
   assert.deepEqual(interviewPlan.addMailboxPaths, ['AI/Career/Interviews']);
   const receiptPlan = report.plannedChanges.find((p) => p.emailId === receipt)!;
   assert.deepEqual(receiptPlan.addMailboxPaths, ['AI/Finance/Receipts']);
@@ -223,13 +223,13 @@ test('real backfill labels mail, records audit rows, and a second run skips alre
 
   // Server state: our keywords and mailboxes added, everything existing kept, Inbox kept.
   const s1 = server.snapshot(e1);
-  assert.deepEqual(s1.keywords, ['$ai/career/interviews', '$ai/needs-reply', '$flagged']);
+  assert.deepEqual(s1.keywords, ['$flagged', '$label:career/interviews', '$label:needs-reply']);
   const mbInterviews = server.findMailboxByPath(['AI', 'Career', 'Interviews'])!;
   const mbNeeds = server.findMailboxByPath(['AI', 'Needs Reply'])!;
   assert.ok(mbInterviews && mbNeeds);
   assert.deepEqual(s1.mailboxIds, sorted([server.inboxId, mbInterviews.id, mbNeeds.id]));
   const s2 = server.snapshot(e2);
-  assert.deepEqual(s2.keywords, ['$ai/development/ci-failures']);
+  assert.deepEqual(s2.keywords, ['$label:development/ci-failures']);
   const mbCi = server.findMailboxByPath(['AI', 'Development', 'CI Failures'])!;
   assert.ok(mbCi);
   assert.deepEqual(s2.mailboxIds, sorted([server.inboxId, mbCi.id]));
@@ -245,7 +245,7 @@ test('real backfill labels mail, records audit rows, and a second run skips alre
   assert.deepEqual(sorted(c1.beforeMailboxIds), [server.inboxId]);
   assert.deepEqual(sorted(c1.afterKeywords), sorted(s1.keywords));
   assert.deepEqual(sorted(c1.afterMailboxIds), s1.mailboxIds);
-  assert.deepEqual(sorted(c1.addedKeywords), ['$ai/career/interviews', '$ai/needs-reply']);
+  assert.deepEqual(sorted(c1.addedKeywords), ['$label:career/interviews', '$label:needs-reply']);
   assert.deepEqual(sorted(c1.addedMailboxIds), sorted([mbInterviews.id, mbNeeds.id]));
   assert.deepEqual(sorted(c1.addedLabels), ['career/interviews', 'needs-reply']);
   assert.deepEqual(c1.reason.mailboxPaths, ['AI/Career/Interviews', 'AI/Needs Reply']);
@@ -349,7 +349,7 @@ test('real backfill drains in batches, reports dead jobs, and a re-run revives a
   assert.equal(res2.summary.emailsChanged, 1);
   assert.equal(res2.summary.deadJobs, 0);
   assert.deepEqual(res2.summary.labelCounts, { 'career/interviews': 1 });
-  assert.deepEqual(server.snapshot(broken).keywords, ['$ai/career/interviews']);
+  assert.deepEqual(server.snapshot(broken).keywords, ['$label:career/interviews']);
   const revived = ctx.store.getJob(deadJob.id)!;
   assert.equal(revived.status, 'done');
   assert.equal(revived.attempts, 1);
@@ -476,14 +476,14 @@ test('undo skips emails the user changed since the run, keeps unrelated edits, a
   const mbCi = server.findMailboxByPath(['AI', 'Development', 'CI Failures'])!.id;
 
   // e1: the user removes one of our keywords but leaves the other.
-  server.setKeywords(e1, ['$ai/needs-reply']);
+  server.setKeywords(e1, ['$label:needs-reply']);
   // e2: the user removes the email from the AI folder but leaves the keyword.
   server.setMailboxes(e2, [server.inboxId]);
   // e3: not touched by the run.
   // e4: the user deletes the email.
   server.removeEmail(e4);
   // e5: the user adds their own keyword and files the email in their own folder.
-  server.setKeywords(e5, ['$ai/career/interviews', '$starred']);
+  server.setKeywords(e5, ['$label:career/interviews', '$starred']);
   server.setMailboxes(e5, [server.inboxId, important, mbInterviews]);
 
   const e1AfterUser = server.snapshot(e1);
@@ -502,7 +502,7 @@ test('undo skips emails the user changed since the run, keeps unrelated edits, a
   assert.equal(undo.skipped.length, 3);
   const skip1 = undo.skipped.find((s) => s.emailId === e1)!;
   assert.equal(skip1.reason, 'changed-since');
-  assert.match(skip1.detail ?? '', /\$ai\/career\/interviews/);
+  assert.match(skip1.detail ?? '', /\$label:career\/interviews/);
   const skip2 = undo.skipped.find((s) => s.emailId === e2)!;
   assert.equal(skip2.reason, 'changed-since');
   assert.match(skip2.detail ?? '', new RegExp(mbCi));

@@ -43,9 +43,9 @@ test('apply: adds keywords and mirrored mailboxes, keeps existing mailboxes, rec
   assert.equal(drain.failed, 0);
   assert.equal(drain.dead, 0);
 
-  // Keywords: only accepted labels, as "$ai/<label>"; existing keywords kept.
+  // Keywords: only accepted labels, as "$label:<label>"; existing keywords kept.
   const snap = server.snapshot(emailId);
-  assert.deepEqual(snap.keywords, ['$ai/career/interviews', '$ai/needs-reply', '$seen']);
+  assert.deepEqual(snap.keywords, ['$label:career/interviews', '$label:needs-reply', '$seen']);
 
   // Mailboxes: existing Inbox kept (never exclusive), label mailboxes created under AI/.
   const interviewsMb = server.findMailboxByPath(['AI', 'Career', 'Interviews']);
@@ -69,9 +69,9 @@ test('apply: adds keywords and mirrored mailboxes, keeps existing mailboxes, rec
   assert.deepEqual(c.beforeKeywords, ['$seen']);
   assert.deepEqual(c.beforeMailboxIds, [inboxId]);
   assert.deepEqual(c.addedLabels, ['career/interviews', 'needs-reply']);
-  assert.deepEqual(c.addedKeywords, ['$ai/career/interviews', '$ai/needs-reply']);
+  assert.deepEqual(c.addedKeywords, ['$label:career/interviews', '$label:needs-reply']);
   assert.deepEqual(c.addedMailboxIds, [interviewsMb.id, needsReplyMb.id]);
-  assert.deepEqual(c.afterKeywords, ['$ai/career/interviews', '$ai/needs-reply', '$seen']);
+  assert.deepEqual(c.afterKeywords, ['$label:career/interviews', '$label:needs-reply', '$seen']);
   assert.deepEqual(c.afterMailboxIds, snap.mailboxIds);
   assert.equal(c.notes, null);
   assert.equal(c.reason.source, 'model');
@@ -156,7 +156,7 @@ test('apply: deterministic rule wins over the model for the same label; model ad
   assert.equal(drain.applied, 1);
 
   const snap = server.snapshot(emailId);
-  assert.deepEqual(snap.keywords, ['$ai/development/ci-failures', '$ai/fyi']);
+  assert.deepEqual(snap.keywords, ['$label:development/ci-failures', '$label:fyi']);
   assert.ok(server.findMailboxByPath(['AI', 'Development', 'CI Failures']));
   assert.ok(server.findMailboxByPath(['AI', 'FYI']));
 
@@ -187,7 +187,7 @@ test('apply: existing mailbox tree is reused (case-insensitive names) and not re
   const e1 = server.addEmail({ from: 'a@acme.test', subject: 'Interview one', text: 'An interview.' });
   const e2 = server.addEmail({ from: 'b@acme.test', subject: 'Interview two', text: 'Another interview.' });
   // Pre-label e2 with the keyword only (no mailbox): only the membership is added.
-  server.setKeywords(e2, ['$ai/career/interviews']);
+  server.setKeywords(e2, ['$label:career/interviews']);
   const runId = ctx.store.createRun({ kind: 'sync', now: new Date(ctx.now()) });
   await enqueueEmailJob(ctx, runId, e1);
   await enqueueEmailJob(ctx, runId, e2);
@@ -207,7 +207,7 @@ test('apply: existing mailbox tree is reused (case-insensitive names) and not re
   assert.deepEqual(c2.addedMailboxIds, [existingInterviewsId]);
   // e1 got both keyword and membership.
   const c1 = rows.find((r) => r.emailId === e1)!;
-  assert.deepEqual(c1.addedKeywords, ['$ai/career/interviews']);
+  assert.deepEqual(c1.addedKeywords, ['$label:career/interviews']);
   assert.deepEqual(c1.addedMailboxIds, [existingInterviewsId]);
   // pathOf resolves the reused mailbox path.
   assert.equal(await ctx.mailboxes.pathOf(existingInterviewsId), 'AI/Career/interviews');
@@ -227,7 +227,7 @@ test('apply: already-labeled and no-label emails make no server mutations', asyn
     from: 'a@acme.test',
     subject: 'Interview already labeled',
     text: 'An interview.',
-    keywords: ['$seen', '$ai/career/interviews'],
+    keywords: ['$seen', '$label:career/interviews'],
     mailboxIds: [server.inboxId, interviewsId],
   });
   const none = server.addEmail({ from: 'b@acme.test', subject: 'Hello there', text: 'Just saying hi.' });
@@ -311,7 +311,7 @@ test('apply: invalid model output fails the job, retries with backoff and dead-l
   const revived = ctx.store.getJob(job.id)!;
   assert.equal(revived.status, 'done');
   assert.equal(revived.attempts, 1);
-  assert.deepEqual(server.snapshot(emailId).keywords, ['$ai/career/interviews']);
+  assert.deepEqual(server.snapshot(emailId).keywords, ['$label:career/interviews']);
 });
 
 test('apply: a transient provider failure is retried after the backoff and then succeeds', async (t) => {
@@ -347,7 +347,7 @@ test('apply: a transient provider failure is retried after the backoff and then 
   const done = ctx.store.getJob(job.id)!;
   assert.equal(done.status, 'done');
   assert.equal(done.attempts, 2);
-  assert.deepEqual(server.snapshot(emailId).keywords, ['$ai/career/interviews']);
+  assert.deepEqual(server.snapshot(emailId).keywords, ['$label:career/interviews']);
 });
 
 test('apply: a stale classification (content changed between fetch and apply) changes nothing', async (t) => {
@@ -395,7 +395,7 @@ test('apply: a label the user removed from an email is never re-added and is lef
   assert.equal(drain.applied, 1);
 
   const snap = server.snapshot(emailId);
-  assert.deepEqual(snap.keywords, ['$ai/fyi']);
+  assert.deepEqual(snap.keywords, ['$label:fyi']);
   assert.ok(server.findMailboxByPath(['AI', 'FYI']));
   assert.equal(server.findMailboxByPath(['AI', 'Career', 'Interviews']), null);
 
@@ -432,7 +432,7 @@ test('apply: with mirrorMailboxes disabled only keywords are added and no mailbo
   assert.equal(server.mutatingCalls, 1); // only the Email/set
   assert.equal(server.mailboxes.size, beforeCount);
   const snap = server.snapshot(emailId);
-  assert.deepEqual(snap.keywords, ['$ai/career/interviews']);
+  assert.deepEqual(snap.keywords, ['$label:career/interviews']);
   assert.deepEqual(snap.mailboxIds, [server.inboxId]);
   const [change] = ctx.store.listChangesByRun(runId);
   assert.deepEqual(change.addedMailboxIds, []);
@@ -461,7 +461,7 @@ test('recovery: a job left running by a crash goes back to the queue and is proc
   const drain = await drainJobs(ctx, { fallbackRunId: runId });
   assert.equal(drain.applied, 1);
   assert.equal(ctx.store.getJob(job.id)!.attempts, 2);
-  assert.deepEqual(server.snapshot(emailId).keywords, ['$ai/career/interviews']);
+  assert.deepEqual(server.snapshot(emailId).keywords, ['$label:career/interviews']);
 });
 
 test('recovery: pending label changes are resolved observationally (applied / skipped / conflict / gone)', async (t) => {
@@ -481,10 +481,10 @@ test('recovery: pending label changes are resolved observationally (applied / sk
       emailId,
       beforeKeywords: ['$seen'],
       beforeMailboxIds: [inboxId],
-      afterKeywords: ['$seen', '$ai/career/interviews'],
+      afterKeywords: ['$seen', '$label:career/interviews'],
       afterMailboxIds: [inboxId, mbId],
       addedLabels: ['career/interviews'],
-      addedKeywords: ['$ai/career/interviews'],
+      addedKeywords: ['$label:career/interviews'],
       addedMailboxIds: [mbId],
       reason: { source: 'model', labels: [{ label: 'career/interviews', source: 'model', confidence: 0.9 }] },
       now: ctx.now(),
@@ -493,7 +493,7 @@ test('recovery: pending label changes are resolved observationally (applied / sk
   // 1) The patch did reach the server before the crash -> applied.
   const appliedEmail = server.addEmail({ from: 'a@acme.test', subject: 'Applied', text: 'x', keywords: ['$seen'] });
   const appliedRow = pendingFor(appliedEmail);
-  server.setKeywords(appliedEmail, ['$seen', '$ai/career/interviews']);
+  server.setKeywords(appliedEmail, ['$seen', '$label:career/interviews']);
   server.setMailboxes(appliedEmail, [inboxId, mbId]);
 
   // 2) The patch never reached the server -> skipped.
@@ -503,7 +503,7 @@ test('recovery: pending label changes are resolved observationally (applied / sk
   // 3) Server state matches neither before nor after (keyword present, mailbox membership missing) -> conflict.
   const conflictEmail = server.addEmail({ from: 'c@acme.test', subject: 'Conflict', text: 'x', keywords: ['$seen'] });
   const conflictRow = pendingFor(conflictEmail);
-  server.setKeywords(conflictEmail, ['$seen', '$ai/career/interviews']);
+  server.setKeywords(conflictEmail, ['$seen', '$label:career/interviews']);
 
   // 4) The email no longer exists -> failed.
   const goneRow = pendingFor('Mgone');
@@ -517,7 +517,7 @@ test('recovery: pending label changes are resolved observationally (applied / sk
   assert.equal(a.status, 'applied');
   assert.equal(a.notes, 'recovered after restart');
   assert.ok(a.appliedAt !== null);
-  assert.deepEqual(ctx.store.getMirror(appliedEmail)!.keywords, ['$ai/career/interviews', '$seen']);
+  assert.deepEqual(ctx.store.getMirror(appliedEmail)!.keywords, ['$label:career/interviews', '$seen']);
 
   const s = ctx.store.getChange(skippedRow)!;
   assert.equal(s.status, 'skipped');
@@ -528,7 +528,7 @@ test('recovery: pending label changes are resolved observationally (applied / sk
   assert.equal(c.status, 'conflict');
   assert.ok((c.notes ?? '').includes('differs'));
   // Left untouched: the keyword is still there and the mailbox was not added.
-  assert.deepEqual(server.snapshot(conflictEmail).keywords, ['$ai/career/interviews', '$seen']);
+  assert.deepEqual(server.snapshot(conflictEmail).keywords, ['$label:career/interviews', '$seen']);
   assert.deepEqual(server.snapshot(conflictEmail).mailboxIds, [inboxId]);
 
   const g = ctx.store.getChange(goneRow)!;
@@ -546,22 +546,22 @@ test('recovery: pending undo changes are resolved observationally and update the
   const origRun = ctx.store.createRun({ kind: 'backfill', now: new Date(ctx.now()) });
   const undoRun = ctx.store.createRun({ kind: 'undo', now: new Date(ctx.now()) });
 
-  // Original applied change: added "$ai/fyi" + AI/FYI mailbox.
+  // Original applied change: added "$label:fyi" + AI/FYI mailbox.
   const makePair = (emailId: string): { origId: number } => {
     const origId = ctx.store.insertPendingChange({
       runId: origRun,
       emailId,
       beforeKeywords: ['$seen'],
       beforeMailboxIds: [inboxId],
-      afterKeywords: ['$seen', '$ai/fyi'],
+      afterKeywords: ['$seen', '$label:fyi'],
       afterMailboxIds: [inboxId, fyiId],
       addedLabels: ['fyi'],
-      addedKeywords: ['$ai/fyi'],
+      addedKeywords: ['$label:fyi'],
       addedMailboxIds: [fyiId],
       reason: { source: 'model' },
       now: ctx.now(),
     });
-    ctx.store.markChangeApplied(origId, { keywords: ['$seen', '$ai/fyi'], mailboxIds: [inboxId, fyiId] }, null, ctx.now());
+    ctx.store.markChangeApplied(origId, { keywords: ['$seen', '$label:fyi'], mailboxIds: [inboxId, fyiId] }, null, ctx.now());
     return { origId };
   };
   const pendingUndoFor = (emailId: string, origId: number): number =>
@@ -569,31 +569,31 @@ test('recovery: pending undo changes are resolved observationally and update the
       runId: undoRun,
       emailId,
       op: 'undo',
-      beforeKeywords: ['$seen', '$ai/fyi'],
+      beforeKeywords: ['$seen', '$label:fyi'],
       beforeMailboxIds: [inboxId, fyiId],
       afterKeywords: ['$seen'],
       afterMailboxIds: [inboxId],
       addedLabels: [],
-      addedKeywords: ['$ai/fyi'],
+      addedKeywords: ['$label:fyi'],
       addedMailboxIds: [fyiId],
-      reason: { source: 'undo', undoOf: origRun, revertsChangeId: origId, removedLabels: ['fyi'], removedFrom: { keywords: ['$ai/fyi'], mailboxIds: [fyiId] } },
+      reason: { source: 'undo', undoOf: origRun, revertsChangeId: origId, removedLabels: ['fyi'], removedFrom: { keywords: ['$label:fyi'], mailboxIds: [fyiId] } },
       now: ctx.now(),
     });
 
   // 1) Undo already reached the server -> applied; original becomes undone; suppression recorded.
-  const undoneEmail = server.addEmail({ from: 'a@acme.test', subject: 'Undo applied', text: 'x', keywords: ['$seen', '$ai/fyi'], mailboxIds: [inboxId, fyiId] });
+  const undoneEmail = server.addEmail({ from: 'a@acme.test', subject: 'Undo applied', text: 'x', keywords: ['$seen', '$label:fyi'], mailboxIds: [inboxId, fyiId] });
   const p1 = makePair(undoneEmail);
   const u1 = pendingUndoFor(undoneEmail, p1.origId);
   server.setKeywords(undoneEmail, ['$seen']);
   server.setMailboxes(undoneEmail, [inboxId]);
 
   // 2) Undo never reached the server -> skipped; original stays applied.
-  const keptEmail = server.addEmail({ from: 'b@acme.test', subject: 'Undo skipped', text: 'x', keywords: ['$seen', '$ai/fyi'], mailboxIds: [inboxId, fyiId] });
+  const keptEmail = server.addEmail({ from: 'b@acme.test', subject: 'Undo skipped', text: 'x', keywords: ['$seen', '$label:fyi'], mailboxIds: [inboxId, fyiId] });
   const p2 = makePair(keptEmail);
   const u2 = pendingUndoFor(keptEmail, p2.origId);
 
   // 3) Undo partially applied (keyword gone, mailbox membership still there) -> conflict.
-  const conflictEmail = server.addEmail({ from: 'c@acme.test', subject: 'Undo conflict', text: 'x', keywords: ['$seen', '$ai/fyi'], mailboxIds: [inboxId, fyiId] });
+  const conflictEmail = server.addEmail({ from: 'c@acme.test', subject: 'Undo conflict', text: 'x', keywords: ['$seen', '$label:fyi'], mailboxIds: [inboxId, fyiId] });
   const p3 = makePair(conflictEmail);
   const u3 = pendingUndoFor(conflictEmail, p3.origId);
   server.setKeywords(conflictEmail, ['$seen']);

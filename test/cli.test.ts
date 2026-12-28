@@ -138,7 +138,13 @@ test('cli: check-config with a valid AI config reports env vars as set and never
   assert.match(c.out, /^ {2}JMAP: http:\/\/127\.0\.0\.1:18080 \(basic auth, env UNBURDENED_JMAP_USER \+ UNBURDENED_JMAP_PASS\)$/m);
   assert.match(c.out, /^ {2}AI: openai-compatible at https:\/\/ai\.example\.com\/v1, model vendor\/chat-1, prompt version 1, key env UNBURDENED_API_KEY$/m);
   assert.match(c.out, /^ {2}Labels: 3 \(2 category, 1 cross-cutting\), rules: 0$/m);
-  assert.match(c.out, /^ {2}Mailboxes: labels are mirrored as real mailboxes under "AI" \(e\.g\. AI\/Career\) plus keywords "\$ai\/<label>"$/m);
+  assert.match(c.out, /^ {2}Mailboxes: mirroring disabled; keywords "\$label:<label>" only$/m);
+  assert.match(c.out, /^ {2}Priority: disabled$/m);
+  assert.match(c.out, /^ {2}Auto-archive: disabled, rules: 0 \(no rule will act\)$/m);
+  assert.match(c.out, /^ {2}Snooze: disabled$/m);
+  assert.match(c.out, /^ {2}Follow-ups: disabled$/m);
+  assert.match(c.out, /^ {2}Briefing: disabled$/m);
+  assert.match(c.out, /^ {2}Webhook: disabled$/m);
   assert.match(c.out, /^ {2}Env UNBURDENED_JMAP_USER \(JMAP username\): set$/m);
   assert.match(c.out, /^ {2}Env UNBURDENED_JMAP_PASS \(JMAP password\): set$/m);
   assert.match(c.out, /^ {2}Env UNBURDENED_API_KEY \(AI API key\): set$/m);
@@ -284,7 +290,7 @@ test('cli: sync --once runs a baseline cycle, then classifies a new email', asyn
   assert.match(c2.out, /^sync run 2 \[done\]$/m);
   assert.match(c2.out, /^ {2}emails: 1 seen, 1 new, 0 updated, 0 destroyed; corrections 0; content changes 1; enqueued 1$/m);
   assert.match(c2.out, /^ {2}jobs: 1 processed, 1 applied, 0 unchanged, 0 failed, 0 dead$/m);
-  assert.deepEqual(server.snapshot(e2).keywords, ['$ai/career/interviews', '$ai/needs-reply']);
+  assert.deepEqual(server.snapshot(e2).keywords, ['$label:career/interviews', '$label:needs-reply']);
   assert.ok(server.findMailboxByPath(['AI', 'Career', 'Interviews']));
 
   // Flag and environment errors.
@@ -344,7 +350,7 @@ test('cli: backfill --dry-run prints the report summary, then a real backfill, r
   assert.match(r.out, /^ {2}matched 2 emails, scanned 2, already classified 0, enqueued 2$/m);
   assert.match(r.out, /^ {2}applied 1 change\(s\) to 1 email\(s\); failed changes 0; dead jobs 0; still queued 0$/m);
   assert.match(r.out, /^ {2}Labels applied:$/m);
-  assert.deepEqual(server.snapshot(e1).keywords, ['$ai/career/interviews', '$ai/needs-reply']);
+  assert.deepEqual(server.snapshot(e1).keywords, ['$label:career/interviews', '$label:needs-reply']);
   assert.deepEqual(server.snapshot(e2).keywords, []);
 
   // runs: newest first, with report path and summary.

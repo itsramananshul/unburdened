@@ -89,7 +89,7 @@ test('sync: a new email is classified and labeled on the next cycle; later cycle
   assert.equal(r.drain.applied, 1);
 
   const snap = server.snapshot(emailId);
-  assert.deepEqual(snap.keywords, ['$ai/career/interviews', '$ai/needs-reply', '$seen']);
+  assert.deepEqual(snap.keywords, ['$label:career/interviews', '$label:needs-reply', '$seen']);
   assert.ok(server.findMailboxByPath(['AI', 'Career', 'Interviews']));
   assert.ok(server.findMailboxByPath(['AI', 'Needs Reply']));
   assert.equal(snap.mailboxIds.includes(server.inboxId), true);
@@ -128,8 +128,8 @@ test('sync: the long-running worker labels a new email from a JMAP push event', 
     await waitFor(() => logs.some((l) => l.includes('initial baseline')), 5000, 'initial cycle log');
 
     const emailId = server.addEmail({ from: 'talent@acme.test', subject: 'Interview invitation', text: INTERVIEW_TEXT });
-    await waitFor(() => server.snapshot(emailId).keywords.includes('$ai/career/interviews'), 5000, 'push-triggered classification');
-    assert.deepEqual(server.snapshot(emailId).keywords, ['$ai/career/interviews', '$ai/needs-reply']);
+    await waitFor(() => server.snapshot(emailId).keywords.includes('$label:career/interviews'), 5000, 'push-triggered classification');
+    assert.deepEqual(server.snapshot(emailId).keywords, ['$label:career/interviews', '$label:needs-reply']);
     assert.ok(server.findMailboxByPath(['AI', 'Career', 'Interviews']));
     assert.ok(logs.some((l) => l.includes('push: connected')));
     assert.equal(ctx.provider.requests.length, 1);
@@ -148,10 +148,10 @@ test('sync: a label the user removed is recorded as a correction, suppressed for
 
   const e1 = server.addEmail({ from: 'talent@acme.test', subject: 'Interview invitation', text: INTERVIEW_TEXT });
   await engine.runCycle();
-  assert.deepEqual(server.snapshot(e1).keywords, ['$ai/career/interviews', '$ai/needs-reply']);
+  assert.deepEqual(server.snapshot(e1).keywords, ['$label:career/interviews', '$label:needs-reply']);
 
   // The user removes our "career/interviews" keyword (leaving the other one).
-  server.setKeywords(e1, ['$ai/needs-reply']);
+  server.setKeywords(e1, ['$label:needs-reply']);
   const r = await engine.runCycle();
   assert.equal(r.updated, 1);
   assert.equal(r.corrections, 1);
@@ -167,9 +167,9 @@ test('sync: a label the user removed is recorded as a correction, suppressed for
   assert.equal(corrections[0].fromText, 'talent@acme.test');
   assert.equal(corrections[0].runId, r.runId);
   assert.deepEqual(ctx.store.getSuppressions(e1), ['career/interviews']);
-  assert.deepEqual(ctx.store.getMirror(e1)!.keywords, ['$ai/needs-reply']);
+  assert.deepEqual(ctx.store.getMirror(e1)!.keywords, ['$label:needs-reply']);
   // We did not put it back.
-  assert.deepEqual(server.snapshot(e1).keywords, ['$ai/needs-reply']);
+  assert.deepEqual(server.snapshot(e1).keywords, ['$label:needs-reply']);
   assert.equal(ctx.provider.requests.length, 1);
 
   // A new, similar email: the prompt carries the correction as a few-shot preference example.
@@ -184,7 +184,7 @@ test('sync: a label the user removed is recorded as a correction, suppressed for
   assert.ok(userPrompt.includes('"Interview invitation"'));
   assert.ok(userPrompt.includes(EMAIL_BEGIN));
   // The correction is a preference example; a different email can still be labeled by the model.
-  assert.deepEqual(server.snapshot(e2).keywords, ['$ai/career/interviews', '$ai/needs-reply']);
+  assert.deepEqual(server.snapshot(e2).keywords, ['$label:career/interviews', '$label:needs-reply']);
 
   // The same email is reclassified after its content changes: the removed label is never re-added.
   server.replaceEmailContent(e1, { text: 'Updated: we would like to schedule an interview. Please reply with times.' });
@@ -197,7 +197,7 @@ test('sync: a label the user removed is recorded as a correction, suppressed for
   assert.equal(r3.drain.processed, 1);
   assert.equal(r3.drain.applied, 0);
   assert.equal(r3.drain.unchanged, 1);
-  assert.deepEqual(server.snapshot(e1).keywords, ['$ai/needs-reply']);
+  assert.deepEqual(server.snapshot(e1).keywords, ['$label:needs-reply']);
   const decision = ctx.store.getDecision(e1)!;
   assert.deepEqual((decision.payload.accepted as { label: string }[]).map((a) => a.label), ['needs-reply']);
   const rejected = decision.payload.rejected as { label: string; rejectReason: string }[];
@@ -215,12 +215,12 @@ test('sync: a label the user adds by hand is recorded as a correction and clears
   const e1 = server.addEmail({ from: 'talent@acme.test', subject: 'Interview invitation', text: INTERVIEW_TEXT });
   await engine.runCycle();
   // User removes career/interviews.
-  server.setKeywords(e1, ['$ai/needs-reply']);
+  server.setKeywords(e1, ['$label:needs-reply']);
   await engine.runCycle();
   assert.deepEqual(ctx.store.getSuppressions(e1), ['career/interviews']);
 
   // User adds career/interviews back by hand and also adds urgent (which we never applied).
-  server.setKeywords(e1, ['$ai/needs-reply', '$ai/career/interviews', '$ai/urgent']);
+  server.setKeywords(e1, ['$label:needs-reply', '$label:career/interviews', '$label:urgent']);
   const r = await engine.runCycle();
   assert.equal(r.corrections, 2);
   assert.equal(r.contentChanges, 0);
@@ -235,10 +235,10 @@ test('sync: a label the user adds by hand is recorded as a correction and clears
       ['urgent', 'added'],
     ],
   );
-  assert.deepEqual(ctx.store.getMirror(e1)!.keywords, ['$ai/career/interviews', '$ai/needs-reply', '$ai/urgent']);
+  assert.deepEqual(ctx.store.getMirror(e1)!.keywords, ['$label:career/interviews', '$label:needs-reply', '$label:urgent']);
 
-  // Unknown "$ai/..." keywords are never recorded as corrections.
-  server.setKeywords(e1, ['$ai/needs-reply', '$ai/not-a-real-label']);
+  // Unknown "$label:..." keywords are never recorded as corrections.
+  server.setKeywords(e1, ['$label:needs-reply', '$label:not-a-real-label']);
   const r2 = await engine.runCycle();
   assert.equal(r2.corrections, 2); // career/interviews + urgent removed
   const labels = ctx.store.correctionsForEmail(e1).map((c) => c.label);
@@ -266,7 +266,7 @@ test('sync: a content change re-runs classification and keeps labels already on 
   assert.equal(r2.enqueued, 1);
   assert.equal(r2.corrections, 0);
   assert.equal(r2.drain.applied, 1);
-  assert.ok(server.snapshot(e1).keywords.includes('$ai/development/ci-failures'));
+  assert.ok(server.snapshot(e1).keywords.includes('$label:development/ci-failures'));
   assert.equal(ctx.store.listJobs({ emailId: e1 }).length, 2);
   assert.ok(ctx.store.listJobs({ emailId: e1 }).every((j) => j.status === 'done'));
 
@@ -275,7 +275,7 @@ test('sync: a content change re-runs classification and keeps labels already on 
   const r3 = await engine.runCycle();
   assert.equal(r3.contentChanges, 1);
   assert.equal(r3.drain.applied, 1);
-  assert.deepEqual(server.snapshot(e1).keywords, ['$ai/career/interviews', '$ai/development/ci-failures', '$ai/needs-reply']);
+  assert.deepEqual(server.snapshot(e1).keywords, ['$label:career/interviews', '$label:development/ci-failures', '$label:needs-reply']);
   assert.equal(ctx.store.listJobs({ emailId: e1 }).length, 3);
 });
 
@@ -329,8 +329,8 @@ test('sync: when Email/changes cannot calculate changes, a full reconcile recove
   assert.equal(r.emailsSeen, 3); // emails found on the server by the full query
   assert.equal(r.enqueued, 2);
   assert.equal(r.drain.applied, 2);
-  assert.deepEqual(server.snapshot(e2).keywords, ['$ai/career/interviews', '$ai/needs-reply']);
-  assert.deepEqual(server.snapshot(e3).keywords, ['$ai/development/ci-failures']);
+  assert.deepEqual(server.snapshot(e2).keywords, ['$label:career/interviews', '$label:needs-reply']);
+  assert.deepEqual(server.snapshot(e3).keywords, ['$label:development/ci-failures']);
   assert.deepEqual(server.snapshot(e1).keywords, []);
   // The state was captured before the reconcile snapshot, so the labels we applied afterwards
   // are still reported incrementally on the next cycle (instead of being lost).
@@ -359,12 +359,12 @@ test('sync: reconciliation catches missed corrections, content changes, deletion
   const r1 = await engine.runCycle();
   assert.equal(r1.created, 2);
   assert.equal(r1.drain.applied, 1);
-  assert.deepEqual(server.snapshot(e1).keywords, ['$ai/career/interviews', '$ai/needs-reply']);
+  assert.deepEqual(server.snapshot(e1).keywords, ['$label:career/interviews', '$label:needs-reply']);
   assert.deepEqual(server.snapshot(e2).keywords, []);
 
   // Changes that bump no state: push/change log never sees them.
   server.mutateEmailSilently(e1, (rec) => {
-    delete rec.keywords['$ai/career/interviews'];
+    delete rec.keywords['$label:career/interviews'];
   });
   server.mutateEmailSilently(e2, (rec) => {
     rec.subject = 'Build failed on main';
@@ -392,10 +392,10 @@ test('sync: reconciliation catches missed corrections, content changes, deletion
   assert.equal(ctx.store.getMirror(e4), null);
   assert.deepEqual(ctx.store.getSuppressions(e1), ['career/interviews']);
   assert.equal(ctx.store.correctionsForEmail(e1)[0].action, 'removed');
-  assert.deepEqual(server.snapshot(e2).keywords, ['$ai/development/ci-failures']);
-  assert.deepEqual(server.snapshot(e3).keywords, ['$ai/career/interviews', '$ai/needs-reply']);
+  assert.deepEqual(server.snapshot(e2).keywords, ['$label:development/ci-failures']);
+  assert.deepEqual(server.snapshot(e3).keywords, ['$label:career/interviews', '$label:needs-reply']);
   // e1 was not re-labeled by the reconcile pass.
-  assert.deepEqual(server.snapshot(e1).keywords, ['$ai/needs-reply']);
+  assert.deepEqual(server.snapshot(e1).keywords, ['$label:needs-reply']);
 
   const run = ctx.store.getRun(rr.runId)!;
   assert.equal(run.kind, 'sync');
@@ -407,7 +407,7 @@ test('sync: reconciliation catches missed corrections, content changes, deletion
   assert.equal(next.corrections, 0);
   assert.equal(next.enqueued, 0);
   assert.equal(next.drain.processed, 0);
-  assert.deepEqual(server.snapshot(e3).keywords, ['$ai/career/interviews', '$ai/needs-reply']);
+  assert.deepEqual(server.snapshot(e3).keywords, ['$label:career/interviews', '$label:needs-reply']);
 });
 
 test('sync: Mailbox/changes refreshes the cached mailbox list, with a full refresh fallback', async (t) => {
@@ -477,7 +477,7 @@ test('sync: runDueJobs processes a retry only once its backoff has elapsed', asy
   assert.equal(due.applied, 1);
   assert.equal(ctx.store.getJob(job.id)!.status, 'done');
   assert.equal(ctx.store.getJob(job.id)!.attempts, 2);
-  assert.deepEqual(server.snapshot(emailId).keywords, ['$ai/career/interviews', '$ai/needs-reply']);
+  assert.deepEqual(server.snapshot(emailId).keywords, ['$label:career/interviews', '$label:needs-reply']);
   const retryRun = ctx.store.listRuns(1)[0];
   assert.equal(retryRun.kind, 'sync');
   assert.equal(retryRun.params.trigger, 'retry');

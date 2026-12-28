@@ -227,7 +227,7 @@ test('end to end: baseline, dry run, backfill, correction, undo, quiet sync', as
   assert.deepEqual(e6Plan.addLabels, [
     { label: 'development/ci-failures', source: 'rule', confidence: 1, ruleId: 'ci-failure-notification', reason: 'CI pipeline failure' },
   ]);
-  assert.deepEqual(e6Plan.addKeywords, ['$ai/development/ci-failures']);
+  assert.deepEqual(e6Plan.addKeywords, ['$label:development/ci-failures']);
   assert.deepEqual(e6Plan.addMailboxPaths, ['AI/Development/CI Failures']);
   assert.deepEqual(plan.get(e7)!.addLabels, e6Plan.addLabels); // the rule overrides the model
   assert.deepEqual(plan.get(e8)!.addLabels, [
@@ -305,24 +305,24 @@ test('end to end: baseline, dry run, backfill, correction, undo, quiet sync', as
 
   // Exact final state of every seeded email.
   const expectedLabels: Record<string, { keywords: string[]; mailboxes: string[] }> = {
-    [e1]: { keywords: ['$ai/career/interviews', '$ai/needs-reply'], mailboxes: [interviewsBox!.id, needsReplyBox!.id] },
-    [e2]: { keywords: ['$ai/career/interviews'], mailboxes: [interviewsBox!.id] },
-    [e3]: { keywords: ['$ai/career/interviews'], mailboxes: [interviewsBox!.id] },
-    [e4]: { keywords: ['$ai/career/offers', '$ai/needs-reply'], mailboxes: [offersBox!.id, needsReplyBox!.id] },
-    [e5]: { keywords: ['$ai/career/offers'], mailboxes: [offersBox!.id] },
-    [e6]: { keywords: ['$ai/development/ci-failures'], mailboxes: [ciBox!.id] },
-    [e7]: { keywords: ['$ai/development/ci-failures'], mailboxes: [ciBox!.id] },
-    [e8]: { keywords: ['$ai/development/ci-failures'], mailboxes: [ciBox!.id] },
-    [e9]: { keywords: ['$ai/newsletters'], mailboxes: [newslettersBox!.id] },
-    [e10]: { keywords: ['$ai/newsletters'], mailboxes: [newslettersBox!.id] },
-    [e11]: { keywords: ['$ai/newsletters'], mailboxes: [newslettersBox!.id] },
-    [e12]: { keywords: ['$ai/newsletters'], mailboxes: [newslettersBox!.id] },
-    [e13]: { keywords: ['$ai/finance/receipts'], mailboxes: [receiptsBox!.id] },
-    [e14]: { keywords: ['$ai/finance/receipts'], mailboxes: [receiptsBox!.id] },
-    [e15]: { keywords: ['$ai/needs-reply', '$ai/urgent'], mailboxes: [needsReplyBox!.id, urgentBox!.id] },
-    [e16]: { keywords: ['$ai/needs-reply'], mailboxes: [needsReplyBox!.id] },
-    [e18]: { keywords: ['$ai/fyi'], mailboxes: [fyiBox!.id] },
-    [e20]: { keywords: ['$ai/fyi', '$ai/needs-reply', '$ai/urgent'], mailboxes: [fyiBox!.id, needsReplyBox!.id, urgentBox!.id] },
+    [e1]: { keywords: ['$label:career/interviews', '$label:needs-reply'], mailboxes: [interviewsBox!.id, needsReplyBox!.id] },
+    [e2]: { keywords: ['$label:career/interviews'], mailboxes: [interviewsBox!.id] },
+    [e3]: { keywords: ['$label:career/interviews'], mailboxes: [interviewsBox!.id] },
+    [e4]: { keywords: ['$label:career/offers', '$label:needs-reply'], mailboxes: [offersBox!.id, needsReplyBox!.id] },
+    [e5]: { keywords: ['$label:career/offers'], mailboxes: [offersBox!.id] },
+    [e6]: { keywords: ['$label:development/ci-failures'], mailboxes: [ciBox!.id] },
+    [e7]: { keywords: ['$label:development/ci-failures'], mailboxes: [ciBox!.id] },
+    [e8]: { keywords: ['$label:development/ci-failures'], mailboxes: [ciBox!.id] },
+    [e9]: { keywords: ['$label:newsletters'], mailboxes: [newslettersBox!.id] },
+    [e10]: { keywords: ['$label:newsletters'], mailboxes: [newslettersBox!.id] },
+    [e11]: { keywords: ['$label:newsletters'], mailboxes: [newslettersBox!.id] },
+    [e12]: { keywords: ['$label:newsletters'], mailboxes: [newslettersBox!.id] },
+    [e13]: { keywords: ['$label:finance/receipts'], mailboxes: [receiptsBox!.id] },
+    [e14]: { keywords: ['$label:finance/receipts'], mailboxes: [receiptsBox!.id] },
+    [e15]: { keywords: ['$label:needs-reply', '$label:urgent'], mailboxes: [needsReplyBox!.id, urgentBox!.id] },
+    [e16]: { keywords: ['$label:needs-reply'], mailboxes: [needsReplyBox!.id] },
+    [e18]: { keywords: ['$label:fyi'], mailboxes: [fyiBox!.id] },
+    [e20]: { keywords: ['$label:fyi', '$label:needs-reply', '$label:urgent'], mailboxes: [fyiBox!.id, needsReplyBox!.id, urgentBox!.id] },
   };
   for (const id of ids) {
     const after = server.snapshot(id);
@@ -336,7 +336,7 @@ test('end to end: baseline, dry run, backfill, correction, undo, quiet sync', as
     assert.deepEqual(sorted([...before.get(id)!.keywords, ...want.keywords]), sorted(after.keywords));
     assert.deepEqual(sorted([...before.get(id)!.mailboxIds, ...want.mailboxes]), sorted(after.mailboxIds));
     assert.ok(after.mailboxIds.includes(server.inboxId), `email ${id} must stay in Inbox`);
-    assert.equal(after.keywords.filter((k) => k.startsWith('$ai/')).length, want.keywords.length);
+    assert.equal(after.keywords.filter((k) => k.startsWith('$label:')).length, want.keywords.length);
   }
   // Original mailboxes are still there.
   assert.ok(server.mailboxes.has(server.inboxId));
@@ -350,7 +350,7 @@ test('end to end: baseline, dry run, backfill, correction, undo, quiet sync', as
   assert.ok(realRows.every((r) => r.op === 'label' && r.status === 'applied'));
   const e9Row = realRows.find((r) => r.emailId === e9)!;
   assert.deepEqual(e9Row.beforeKeywords, []);
-  assert.deepEqual(e9Row.afterKeywords, ['$ai/newsletters']);
+  assert.deepEqual(e9Row.afterKeywords, ['$label:newsletters']);
   assert.deepEqual(e9Row.beforeMailboxIds, [server.inboxId]);
   assert.deepEqual(e9Row.afterMailboxIds, sorted([server.inboxId, newslettersBox!.id]));
   assert.deepEqual(e9Row.addedLabels, ['newsletters']);
@@ -381,7 +381,7 @@ test('end to end: baseline, dry run, backfill, correction, undo, quiet sync', as
   assert.equal(server.mutatingCalls, 0);
 
   // ---- 4. Correction: the user removes a label by hand ------------------------------------
-  server.setKeywords(e1, ['$ai/needs-reply', '$flagged']);
+  server.setKeywords(e1, ['$flagged', '$label:needs-reply']);
   const c1 = await engine.runCycle();
   assert.equal(c1.status, 'done');
   assert.equal(c1.mailboxesChanged, 12); // the AI mailboxes created by the backfill
@@ -421,10 +421,10 @@ test('end to end: baseline, dry run, backfill, correction, undo, quiet sync', as
   assert.ok(promptText.includes('"Interview invitation"'));
   assert.ok(promptText.includes('Interview invitation (rescheduled)'));
   // Suppression is per email: the new email still gets the label the user removed from E1.
-  assert.deepEqual(server.snapshot(e21).keywords, ['$ai/career/interviews', '$ai/needs-reply']);
+  assert.deepEqual(server.snapshot(e21).keywords, ['$label:career/interviews', '$label:needs-reply']);
   assert.deepEqual(server.snapshot(e21).mailboxIds, sorted([server.inboxId, interviewsBox!.id, needsReplyBox!.id]));
   // E1 is left exactly as the user left it.
-  assert.deepEqual(server.snapshot(e1).keywords, ['$ai/needs-reply', '$flagged']);
+  assert.deepEqual(server.snapshot(e1).keywords, ['$flagged', '$label:needs-reply']);
 
   // ---- 6. E1's content changes: it is reclassified, the suppressed label is not re-added ---
   server.replaceEmailContent(e1, { text: 'Updated: we would like to schedule an interview. Please reply with times.' });
@@ -436,7 +436,7 @@ test('end to end: baseline, dry run, backfill, correction, undo, quiet sync', as
   assert.equal(c3.drain.processed, 1);
   assert.equal(c3.drain.applied, 0);
   assert.equal(c3.drain.unchanged, 1);
-  assert.deepEqual(server.snapshot(e1).keywords, ['$ai/needs-reply', '$flagged']);
+  assert.deepEqual(server.snapshot(e1).keywords, ['$flagged', '$label:needs-reply']);
   assert.ok(server.snapshot(e1).mailboxIds.includes(interviewsBox!.id));
   const e1Decision = ctx.store.getDecision(e1)!;
   assert.deepEqual(

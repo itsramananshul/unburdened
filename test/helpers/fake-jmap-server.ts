@@ -38,6 +38,8 @@ export interface SeedEmailInput {
   headers?: Record<string, string | string[]>;
   attachments?: { name: string; type?: string; size?: number }[];
   messageId?: string;
+  /** Share a thread with another email by passing the same thread id. */
+  threadId?: string;
 }
 
 export interface FakeMailboxRecord {
@@ -175,6 +177,7 @@ export class FakeJmapServer {
 
   emails = new Map<string, FakeEmailRecord>();
   mailboxes = new Map<string, FakeMailboxRecord>();
+  uploads = new Map<string, { data: string; type: string; size: number }>();
 
   /** Number of mutating JMAP calls received (Email/set, Mailbox/set). */
   mutatingCalls = 0;
@@ -184,6 +187,7 @@ export class FakeJmapServer {
   private emailCounter = 0;
   private mailboxCounter = 0;
   private threadCounter = 0;
+  private uploadCounter = 0;
   private emailStateNum = 0;
   private mailboxStateNum = 0;
   private emailLog: ChangeEntry[] = [];
@@ -269,7 +273,7 @@ export class FakeJmapServer {
     const rec: FakeEmailRecord = {
       id,
       blobId: `blob-${id}-1`,
-      threadId: `T${++this.threadCounter}`,
+      threadId: input.threadId ?? `T${++this.threadCounter}`,
       mailboxIds,
       keywords,
       size: 200 + Buffer.byteLength(text, 'utf8') + Buffer.byteLength(input.subject, 'utf8'),
@@ -493,7 +497,7 @@ export class FakeJmapServer {
     return null;
   }
 
-  private async readBody(req: IncomingMessage): Promise<string> {
+  private async readRawBody(req: IncomingMessage): Promise<Buffer> {
     const chunks: Buffer[] = [];
     let total = 0;
     for await (const chunk of req) {
@@ -502,7 +506,11 @@ export class FakeJmapServer {
       if (total > 10 * 1024 * 1024) throw new MethodError('invalidArguments', 'request too large');
       chunks.push(b);
     }
-    return Buffer.concat(chunks).toString('utf8');
+    return Buffer.concat(chunks);
+  }
+
+  private async readBody(req: IncomingMessage): Promise<string> {
+    return (await this.readRawBody(req)).toString('utf8');
   }
 
   private sendJson(res: ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string> = {}): void {
@@ -527,6 +535,19 @@ export class FakeJmapServer {
     }
     if (req.method === 'GET' && (pathname === '/jmap/eventsource/' || pathname === '/jmap/eventsource' || pathname === '/jmap/eventsource/ws')) {
       this.handleEventSource(url, res);
+      return;
+    }
+    const uploadMatch = /^\/jmap\/upload\/([^/]+)\/?$/.exec(pathname);
+    if (req.method === 'POST' && uploadMatch) {
+      const raw = await this.readRawBody(req);
+      if (decodeURIComponent(uploadMatch[1]) !== this.accountId) {
+        this.sendJson(res, 404, { type: 'accountNotFound' });
+        return;
+      }
+      const blobId = `U${++this.uploadCounter}`;
+      const type = typeof req.headers['content-type'] === 'string' && req.headers['content-type'].length > 0 ? req.headers['content-type'] : 'application/octet-stream';
+      this.uploads.set(blobId, { data: raw.toString('utf8'), type, size: raw.length });
+      this.sendJson(res, 201, { accountId: this.accountId, blobId, type, size: raw.length });
       return;
     }
     if (req.method === 'POST' && pathname === '/jmap/api') {
@@ -669,6 +690,8 @@ export class FakeJmapServer {
         return this.changes('Email', args);
       case 'Email/set':
         return this.emailSet(args);
+      case 'Email/import':
+        return this.emailImport(args);
       default:
         throw new MethodError('unknownMethod', `fake server does not implement ${method}`);
     }
@@ -843,6 +866,10 @@ export class FakeJmapServer {
           if (typeof after !== 'string' || Number.isNaN(Date.parse(after))) throw new MethodError('invalidArguments', 'filter.after must be a date');
           const cutoff = Date.parse(after);
           list = list.filter((e) => Date.parse(e.receivedAt) > cutoff);
+        } else if (key === 'inMailbox') {
+          const mb = filter.inMailbox;
+          if (typeof mb !== 'string' || mb.length === 0) throw new MethodError('invalidArguments', 'filter.inMailbox must be a mailbox id');
+          list = list.filter((e) => e.mailboxIds[mb] === true);
         } else {
           throw new MethodError('unsupportedFilter', `fake server does not support filter.${key}`);
         }
@@ -1030,6 +1057,108 @@ export class FakeJmapServer {
     };
   }
 
+  private emailImport(args: Record<string, any>): Record<string, any> {
+    this.requireAccount(args);
+    this.mutatingCalls++;
+    if (args.emails === undefined || typeof args.emails !== 'object' || args.emails === null || Array.isArray(args.emails)) {
+      throw new MethodError('invalidArguments', 'emails must be an object');
+    }
+    const oldState = String(this.emailStateNum);
+    const created: Record<string, unknown> = {};
+    const notCreated: Record<string, { type: string; description?: string }> = {};
+    for (const [creationId, spec] of Object.entries(args.emails as Record<string, any>)) {
+      if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) {
+        notCreated[creationId] = { type: 'invalidProperties', description: 'import spec must be an object' };
+        continue;
+      }
+      const blob = typeof spec.blobId === 'string' ? this.uploads.get(spec.blobId) : undefined;
+      if (!blob) {
+        notCreated[creationId] = { type: 'blobNotFound', description: 'unknown upload blobId' };
+        continue;
+      }
+      const mailboxIds: Record<string, true> = {};
+      let mailboxOk = spec.mailboxIds !== null && typeof spec.mailboxIds === 'object' && !Array.isArray(spec.mailboxIds);
+      if (mailboxOk) {
+        for (const [mb, on] of Object.entries(spec.mailboxIds as Record<string, unknown>)) {
+          if (!on) continue;
+          if (!this.mailboxes.has(mb)) {
+            notCreated[creationId] = { type: 'invalidProperties', description: `mailbox ${mb} does not exist` };
+            mailboxOk = false;
+            break;
+          }
+          mailboxIds[mb] = true;
+        }
+      }
+      if (!mailboxOk) {
+        if (!notCreated[creationId]) notCreated[creationId] = { type: 'invalidProperties', description: 'mailboxIds must be an object' };
+        continue;
+      }
+      if (Object.keys(mailboxIds).length === 0) {
+        notCreated[creationId] = { type: 'invalidProperties', description: 'an email must belong to at least one mailbox' };
+        continue;
+      }
+      const keywords: Record<string, true> = {};
+      if (spec.keywords !== undefined && spec.keywords !== null) {
+        if (typeof spec.keywords !== 'object' || Array.isArray(spec.keywords)) {
+          notCreated[creationId] = { type: 'invalidProperties', description: 'keywords must be an object' };
+          continue;
+        }
+        for (const [k, on] of Object.entries(spec.keywords as Record<string, unknown>)) {
+          if (on) keywords[k] = true;
+        }
+      }
+      const parsed = parseRawEmail(blob.data);
+      const id = `M${++this.emailCounter}`;
+      const receivedAt =
+        typeof spec.receivedAt === 'string' && !Number.isNaN(Date.parse(spec.receivedAt))
+          ? new Date(spec.receivedAt).toISOString()
+          : parsed.date !== null
+            ? parsed.date.toISOString()
+            : new Date(Date.UTC(2026, 0, 1) + this.emailCounter * 60_000).toISOString();
+      const sentAt = parsed.date !== null ? parsed.date.toISOString() : receivedAt;
+      let threadId: string | null = null;
+      const refIds = [...parsed.references, ...parsed.inReplyTo];
+      if (refIds.length > 0) {
+        for (const existing of this.emails.values()) {
+          if (existing.messageId.some((m) => refIds.includes(m))) {
+            threadId = existing.threadId;
+            break;
+          }
+        }
+      }
+      if (threadId === null) threadId = `T${++this.threadCounter}`;
+      const rec: FakeEmailRecord = {
+        id,
+        blobId: `blob-${id}-1`,
+        threadId,
+        mailboxIds,
+        keywords,
+        size: blob.size,
+        receivedAt,
+        sentAt,
+        messageId: parsed.messageId !== null ? [parsed.messageId] : [`<${id.toLowerCase()}@example.test>`],
+        from: parsed.from,
+        to: parsed.to,
+        cc: parsed.cc,
+        subject: parsed.subject,
+        text: parsed.body,
+        preview: previewOf(parsed.body),
+        extraHeaders: parsed.extraHeaders,
+        attachments: [],
+      };
+      this.emails.set(id, rec);
+      this.bumpEmailState('created', id);
+      created[creationId] = { id, blobId: rec.blobId, threadId: rec.threadId, size: rec.size };
+    }
+    return {
+      accountId: this.accountId,
+      oldState,
+      newState: String(this.emailStateNum),
+      ...(Object.keys(created).length > 0 ? { created } : {}),
+      ...(Object.keys(notCreated).length > 0 ? { notCreated } : {}),
+    };
+  }
+
   private applyEmailPatch(rec: FakeEmailRecord, patch: Record<string, unknown>): { changed: boolean; error?: undefined } | { changed?: undefined; error: { type: string; description?: string } } {
     const keywords: Record<string, true> = { ...rec.keywords };
     const mailboxIds: Record<string, true> = { ...rec.mailboxIds };
@@ -1073,6 +1202,139 @@ export class FakeJmapServer {
     rec.mailboxIds = mailboxIds;
     return { changed };
   }
+}
+
+/** Decode RFC 2047 encoded words (B and Q encodings), leaving plain text untouched. */
+function decodeEncodedWords(text: string): string {
+  return text.replace(/=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?=/g, (_m, charset: string, enc: string, data: string) => {
+    try {
+      let bytes: Buffer;
+      if (enc.toLowerCase() === 'b') {
+        bytes = Buffer.from(data, 'base64');
+      } else {
+        const bytesOut: number[] = [];
+        for (let i = 0; i < data.length; i++) {
+          const ch = data[i];
+          if (ch === '_') bytesOut.push(0x20);
+          else if (ch === '=' && i + 2 < data.length) {
+            const hex = data.slice(i + 1, i + 3);
+            const v = Number.parseInt(hex, 16);
+            if (!Number.isNaN(v)) {
+              bytesOut.push(v);
+              i += 2;
+            } else {
+              bytesOut.push(ch.charCodeAt(0));
+            }
+          } else bytesOut.push(ch.charCodeAt(0));
+        }
+        bytes = Buffer.from(bytesOut);
+      }
+      const cs = charset.toLowerCase();
+      if (cs === 'utf-8' || cs === 'utf8' || cs === 'us-ascii') return bytes.toString('utf8');
+      if (cs === 'iso-8859-1' || cs === 'latin1') return bytes.toString('latin1');
+      return bytes.toString('utf8');
+    } catch {
+      return _m;
+    }
+  });
+}
+
+function stripQuotes(s: string): string {
+  const t = s.trim();
+  if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) return t.slice(1, -1).replace(/\\(.)/g, '$1');
+  return t;
+}
+
+function parseAddressList(value: string | undefined): SeedAddress[] {
+  if (!value) return [];
+  const parts: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  let inAngle = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === '"' && value[i - 1] !== '\\') inQuotes = !inQuotes;
+    else if (!inQuotes && ch === '<') inAngle = true;
+    else if (!inQuotes && ch === '>') inAngle = false;
+    if (ch === ',' && !inQuotes && !inAngle) {
+      parts.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  parts.push(cur);
+  const out: SeedAddress[] = [];
+  for (const raw of parts) {
+    const item = raw.trim();
+    if (item.length === 0) continue;
+    const m = /^(.*?)\s*<([^>]+)>$/.exec(item);
+    if (m) {
+      const name = decodeEncodedWords(stripQuotes(m[1])).trim();
+      const email = m[2].trim();
+      out.push(name.length > 0 ? { name, email } : { email });
+    } else {
+      out.push({ email: stripQuotes(item) });
+    }
+  }
+  return out;
+}
+
+interface ParsedRawEmail {
+  subject: string;
+  from: SeedAddress[];
+  to: SeedAddress[];
+  cc: SeedAddress[];
+  date: Date | null;
+  messageId: string | null;
+  inReplyTo: string[];
+  references: string[];
+  body: string;
+  extraHeaders: Record<string, { name: string; values: string[] }>;
+}
+
+const KNOWN_HEADERS = new Set(['from', 'to', 'cc', 'subject', 'date', 'message-id', 'in-reply-to', 'references', 'mime-version', 'content-type', 'content-transfer-encoding']);
+
+function parseRawEmail(raw: string): ParsedRawEmail {
+  const text = raw.replace(/\r\n/g, '\n');
+  const split = text.indexOf('\n\n');
+  const head = split >= 0 ? text.slice(0, split) : text;
+  const body = split >= 0 ? text.slice(split + 2).replace(/\n$/, '') : '';
+  const headers: Record<string, string> = {};
+  const names: Record<string, string> = {};
+  for (const line of head.split('\n')) {
+    if (line.length === 0) continue;
+    if ((line.startsWith(' ') || line.startsWith('\t')) && Object.keys(headers).length > 0) {
+      const lastKey = Object.keys(headers)[Object.keys(headers).length - 1];
+      headers[lastKey] += ' ' + line.trim();
+      continue;
+    }
+    const idx = line.indexOf(':');
+    if (idx <= 0) continue;
+    const name = line.slice(0, idx).trim();
+    const key = name.toLowerCase();
+    names[key] = name;
+    headers[key] = decodeEncodedWords(line.slice(idx + 1).trim());
+  }
+  const idsOf = (v: string | undefined): string[] => (v ? (v.match(/<[^>]+>/g) ?? []).map((s) => s.trim()) : []);
+  const msgIds = idsOf(headers['message-id']);
+  const dateRaw = headers['date'];
+  const date = dateRaw ? new Date(dateRaw) : null;
+  const extraHeaders: ParsedRawEmail['extraHeaders'] = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (KNOWN_HEADERS.has(key)) continue;
+    extraHeaders[key] = { name: names[key] ?? key, values: [value] };
+  }
+  return {
+    subject: headers['subject'] ?? '',
+    from: parseAddressList(headers['from']),
+    to: parseAddressList(headers['to']),
+    cc: parseAddressList(headers['cc']),
+    date: date !== null && !Number.isNaN(date.getTime()) ? date : null,
+    messageId: msgIds[0] ?? null,
+    inReplyTo: idsOf(headers['in-reply-to']),
+    references: idsOf(headers['references']),
+    body,
+    extraHeaders,
+  };
 }
 
 function sameSet(a: string[], b: string[]): boolean {

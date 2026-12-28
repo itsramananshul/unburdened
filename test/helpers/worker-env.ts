@@ -18,7 +18,7 @@ export const TEST_JMAP_PASS_ENV = 'TEST_JMAP_PASS';
 
 /** Small label hierarchy used by most worker tests (mirrors the example config's shape). */
 export const BASE_LABELS: Record<string, unknown> = {
-  keywordPrefix: '$ai/',
+  keywordPrefix: '$label:',
   defaultMinConfidence: 0.7,
   maxLabelsPerEmail: 6,
   categories: [
@@ -87,6 +87,19 @@ export interface ContextOptions {
   provider?: ClassifierProvider;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  env?: EnvMap;
+  log?: (line: string) => void;
+  fetch?: typeof fetch;
+}
+
+export function fakeProviderFor(config: AppConfig): FakeProvider {
+  return new FakeProvider({
+    rules: config.ai.fake?.rules ?? [],
+    priorityRules: config.ai.fake?.priorityRules ?? [],
+    followUpRules: config.ai.fake?.followUpRules ?? [],
+    model: config.ai.model,
+    ...(config.ai.fake?.briefing !== undefined ? { briefing: config.ai.fake.briefing } : {}),
+  });
 }
 
 export function makeContext(config: AppConfig, creds: Creds, opts: ContextOptions = {}): WorkerContext {
@@ -97,14 +110,17 @@ export function makeContext(config: AppConfig, creds: Creds, opts: ContextOption
     reconnectMaxMs: config.jmap.reconnectMaxMs,
   });
   const store = new Store(config.worker.dbPath);
-  const provider = opts.provider ?? new FakeProvider({ rules: config.ai.fake?.rules ?? [], model: config.ai.model });
+  const provider = opts.provider ?? fakeProviderFor(config);
   return createWorkerContext({
     config,
     mail,
     store,
     provider,
+    ...(opts.env ? { env: opts.env } : {}),
+    ...(opts.log ? { log: opts.log } : {}),
     ...(opts.now ? { now: opts.now } : {}),
     ...(opts.sleep ? { sleep: opts.sleep } : {}),
+    ...(opts.fetch ? { fetch: opts.fetch } : {}),
   });
 }
 
@@ -127,6 +143,12 @@ export interface SetupEnvOptions {
   mutate?: (raw: Record<string, any>, dir: string, server: FakeJmapServer) => void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /** Fetch implementation for the notification webhook (the fake provider makes no network calls). */
+  fetch?: typeof fetch;
+  /** Extra environment variables (secrets for tests only; fake values). */
+  env?: EnvMap;
+  /** Capture worker log lines. */
+  log?: (line: string) => void;
   /** Seed emails before the context is returned. */
   seed?: (server: FakeJmapServer) => void;
 }
@@ -142,8 +164,17 @@ export async function setupTestEnv(opts: SetupEnvOptions = {}): Promise<TestEnv>
     if (opts.rules) raw.rules = opts.rules;
     opts.mutate?.(raw, dir, server);
     const config = parseConfig(raw, { configPath: join(dir, 'config.json'), baseDir: dir });
-    const provider = new FakeProvider({ rules: config.ai.fake?.rules ?? [], model: config.ai.model });
-    const ctx = makeContext(config, creds, { provider, ...(opts.now ? { now: opts.now } : {}), ...(opts.sleep ? { sleep: opts.sleep } : {}) });
+    const provider = fakeProviderFor(config);
+    const envMap: EnvMap = { ...opts.env, [TEST_JMAP_USER_ENV]: creds.username, [TEST_JMAP_PASS_ENV]: creds.password };
+    const fetchOpt = opts.fetch ? { fetch: opts.fetch } : {};
+    const ctx = makeContext(config, creds, {
+      provider,
+      env: envMap,
+      ...fetchOpt,
+      ...(opts.log ? { log: opts.log } : {}),
+      ...(opts.now ? { now: opts.now } : {}),
+      ...(opts.sleep ? { sleep: opts.sleep } : {}),
+    });
     const env: TestEnv = {
       dir,
       server,
@@ -151,9 +182,9 @@ export async function setupTestEnv(opts: SetupEnvOptions = {}): Promise<TestEnv>
       provider,
       ctx,
       creds,
-      env: { [TEST_JMAP_USER_ENV]: creds.username, [TEST_JMAP_PASS_ENV]: creds.password },
+      env: envMap,
       newContext(o: ContextOptions = {}) {
-        return makeContext(config, creds, o);
+        return makeContext(config, creds, { env: envMap, ...fetchOpt, ...o });
       },
       async dispose() {
         ctx.store.close();

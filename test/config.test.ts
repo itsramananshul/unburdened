@@ -49,12 +49,12 @@ test('example config file is valid and uses generic example values', () => {
   assert.equal(cfg.ai.apiKeyEnv, null);
   assert.deepEqual(cfg.ai.allowedBaseUrls, ['http://localhost:11434/v1']);
   assert.deepEqual(cfg.ai.allowedModelPrefixes, ['llama']);
-  assert.equal(cfg.apply.mirrorMailboxes, true);
+  assert.equal(cfg.apply.mirrorMailboxes, false);
   assert.equal(cfg.apply.mailboxRoot, 'AI');
   const l = cfg.labelIndex.defs.get('development/ci-failures')!;
   assert.equal(l.name, 'CI Failures');
   assert.deepEqual(l.mailboxPath, ['AI', 'Development', 'CI Failures']);
-  assert.equal(l.keyword, '$ai/development/ci-failures');
+  assert.equal(l.keyword, '$label:development/ci-failures');
   const needsReply = cfg.labelIndex.defs.get('needs-reply')!;
   assert.deepEqual(needsReply.mailboxPath, ['AI', 'Needs Reply']);
   assert.equal(cfg.labelIndex.defs.get('career')!.description.length > 0, true);
@@ -177,15 +177,15 @@ test('labels: hierarchical index, keywords, mailboxes and confidence', () => {
   assert.deepEqual(cfg.labelIndex.order, ['career', 'career/interviews', 'finance', 'urgent']);
   const interviews = cfg.labelIndex.defs.get('career/interviews')!;
   assert.deepEqual(interviews.mailboxPath, ['AI', 'Career', 'Interviews']);
-  assert.equal(interviews.keyword, '$ai/career/interviews');
+  assert.equal(interviews.keyword, '$label:career/interviews');
   assert.equal(interviews.parent, 'career');
   assert.equal(interviews.kind, 'category');
   const urgent = cfg.labelIndex.defs.get('urgent')!;
   assert.deepEqual(urgent.mailboxPath, ['AI', 'Urgent']);
   assert.equal(urgent.kind, 'cross-cutting');
-  assert.equal(urgent.keyword, '$ai/urgent');
-  assert.equal(labelIdFromKeyword('$ai/career/interviews', '$ai/'), 'career/interviews');
-  assert.equal(labelIdFromKeyword('$seen', '$ai/'), null);
+  assert.equal(urgent.keyword, '$label:urgent');
+  assert.equal(labelIdFromKeyword('$label:career/interviews', '$label:'), 'career/interviews');
+  assert.equal(labelIdFromKeyword('$seen', '$label:'), null);
 });
 
 test('labels: invalid definitions are rejected', () => {
