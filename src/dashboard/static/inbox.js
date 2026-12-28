@@ -326,7 +326,7 @@ export async function mountInbox(root, params, ui) {
     },
     icon('search'),
     searchInput,
-    h('p', { class: 'sr-only', id: 'ib-q-help', text: 'Words, or from:, to:, subject:, in:folder, label:, before:YYYY-MM-DD, after:YYYY-MM-DD, has:attachment, is:unread. Press Enter to search.' }),
+    h('p', { class: 'sr-only', id: 'ib-q-help', text: 'Words, or from:, to:, subject:, text:, in:folder, label:, before:YYYY-MM-DD, after:YYYY-MM-DD, has:attachment, is:unread. A minus in front excludes, e.g. -from:ann. Press Enter to search.' }),
   );
   const foldersToggle = h('button', {
     type: 'button',

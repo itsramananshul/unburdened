@@ -62,6 +62,19 @@ test('search: negation with a leading minus', () => {
   assert.deepEqual(searchToFilter(parseSearch('-has:attachment'), resolver), { hasAttachment: false });
   assert.deepEqual(searchToFilter(parseSearch('-is:unread'), resolver), { hasKeyword: '$seen' });
   assert.deepEqual(searchToFilter(parseSearch('-is:starred'), resolver), { notKeyword: '$flagged' });
+  assert.deepEqual(searchToFilter(parseSearch('-from:ann'), resolver), { operator: 'NOT', conditions: [{ from: 'ann' }] });
+  assert.deepEqual(searchToFilter(parseSearch('-subject:"weekly report"'), resolver), { operator: 'NOT', conditions: [{ subject: 'weekly report' }] });
+  assert.deepEqual(searchToFilter(parseSearch('-in:receipts'), resolver), { operator: 'NOT', conditions: [{ inMailbox: 'mbReceipts' }] });
+  assert.deepEqual(searchToFilter(parseSearch('-label:travel'), resolver), { notKeyword: '$label:travel' });
+  assert.deepEqual(searchToFilter(parseSearch('-before:2026-03-01'), resolver), { after: '2026-03-01T00:00:00.000Z' });
+  assert.deepEqual(searchToFilter(parseSearch('-after:2026-03-01'), resolver), { before: '2026-03-01T00:00:00.000Z' });
+  assert.equal(isEmptySearch(parseSearch('-from:ann')), false);
+});
+
+test('search: text: searches the whole message, -text: excludes', () => {
+  assert.deepEqual(searchToFilter(parseSearch('text:budget'), resolver), { text: 'budget' });
+  assert.deepEqual(searchToFilter(parseSearch('text:"budget review"'), resolver), { text: 'budget review' });
+  assert.deepEqual(searchToFilter(parseSearch('-text:draft'), resolver), { operator: 'NOT', conditions: [{ text: 'draft' }] });
 });
 
 test('search: unknown operators and odd tokens stay plain text', () => {

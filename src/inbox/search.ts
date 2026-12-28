@@ -2,7 +2,8 @@
 //
 //   from:ana        to:bob        cc:carol      subject:"budget review"
 //   has:attachment  in:Receipts   label:travel  before:2026-03-01  after:2026-01-15
-//   is:unread  is:read  is:starred  is:flagged   -word (exclude)   anything else = full text
+//   text:word  is:unread  is:read  is:starred  is:flagged   anything else = full text
+//   A leading minus excludes: -word, -from:ann, -in:Receipts, -label:travel, -has:attachment.
 //
 // Values may be quoted. Unknown operators are searched as text. The parser is pure; the
 // folder and label names are turned into ids by the resolver the service passes in.
@@ -14,6 +15,8 @@ export interface ParsedSearch {
   subject: string[];
   text: string[];
   notText: string[];
+  /** Excluded field matches from -from:, -to:, -cc:, -subject:, -in:, -label:. */
+  not: Array<{ field: 'from' | 'to' | 'cc' | 'subject' | 'in' | 'label'; value: string }>;
   hasAttachment: boolean | null;
   in: string[];
   label: string[];
@@ -64,6 +67,7 @@ export function parseSearch(query: string): ParsedSearch {
     subject: [],
     text: [],
     notText: [],
+    not: [],
     hasAttachment: null,
     in: [],
     label: [],
@@ -101,32 +105,30 @@ export function parseSearch(query: string): ParsedSearch {
     }
     const negated = op.startsWith('-');
     const name = negated ? op.slice(1) : op;
-    switch (name) {
+    const field = name === 'folder' ? 'in' : name === 'tag' ? 'label' : name;
+    switch (field) {
       case 'from':
-        p.from.push(value);
-        break;
       case 'to':
-        p.to.push(value);
-        break;
       case 'cc':
-        p.cc.push(value);
-        break;
       case 'subject':
-        p.subject.push(value);
-        break;
       case 'in':
-      case 'folder':
-        p.in.push(value);
-        break;
       case 'label':
-      case 'tag':
-        p.label.push(value);
+        if (negated) p.not.push({ field, value });
+        else p[field].push(value);
         break;
+      case 'text':
+        if (negated) p.notText.push(value);
+        else p.text.push(value);
+        break;
+      // JMAP "before" is strictly earlier and "after" is the same time or later, so each one's
+      // negation is exactly the other.
       case 'before':
-        p.before = parseDate(value, 'before');
+        if (negated) p.after = parseDate(value, 'before');
+        else p.before = parseDate(value, 'before');
         break;
       case 'after':
-        p.after = parseDate(value, 'after');
+        if (negated) p.before = parseDate(value, 'after');
+        else p.after = parseDate(value, 'after');
         break;
       case 'has':
         if (value.toLowerCase() === 'attachment' || value.toLowerCase() === 'attachments') p.hasAttachment = !negated;
@@ -150,7 +152,7 @@ export function parseSearch(query: string): ParsedSearch {
 /** True when the query has nothing in it. */
 export function isEmptySearch(p: ParsedSearch): boolean {
   return (
-    p.from.length + p.to.length + p.cc.length + p.subject.length + p.text.length + p.notText.length + p.in.length + p.label.length === 0 &&
+    p.from.length + p.to.length + p.cc.length + p.subject.length + p.text.length + p.notText.length + p.not.length + p.in.length + p.label.length === 0 &&
     p.hasAttachment === null &&
     p.before === null &&
     p.after === null &&
@@ -169,15 +171,22 @@ export function searchToFilter(p: ParsedSearch, resolver: SearchResolver): Recor
   for (const v of p.text) conds.push({ text: v });
   for (const v of p.notText) conds.push({ operator: 'NOT', conditions: [{ text: v }] });
   if (p.hasAttachment !== null) conds.push({ hasAttachment: p.hasAttachment });
-  for (const name of p.in) {
+  const mailboxId = (name: string) => {
     const id = resolver.mailbox(name);
     if (!id) throw new SearchError(`in: there is no folder called "${name}"`);
-    conds.push({ inMailbox: id });
-  }
-  for (const name of p.label) {
+    return id;
+  };
+  const labelKeyword = (name: string) => {
     const kw = resolver.label(name);
     if (!kw) throw new SearchError(`label: there is no label called "${name}"`);
-    conds.push({ hasKeyword: kw });
+    return kw;
+  };
+  for (const name of p.in) conds.push({ inMailbox: mailboxId(name) });
+  for (const name of p.label) conds.push({ hasKeyword: labelKeyword(name) });
+  for (const n of p.not) {
+    if (n.field === 'in') conds.push({ operator: 'NOT', conditions: [{ inMailbox: mailboxId(n.value) }] });
+    else if (n.field === 'label') conds.push({ notKeyword: labelKeyword(n.value) });
+    else conds.push({ operator: 'NOT', conditions: [{ [n.field]: n.value }] });
   }
   if (p.before) conds.push({ before: p.before });
   if (p.after) conds.push({ after: p.after });
