@@ -1,6 +1,6 @@
 // Deterministic rule matchers. Rules run before the model and always override it.
 
-import type { RuleConfig, StringMatcher } from '../config.ts';
+import type { RuleConfig, RuleMatchConfig, StringMatcher } from '../config.ts';
 import { formatAddress, type ClassificationEmail } from '../mail/email.ts';
 
 export function matchesText(value: string, matcher: StringMatcher): boolean {
@@ -14,7 +14,7 @@ export function matchesText(value: string, matcher: StringMatcher): boolean {
   }
 }
 
-function fieldValue(email: ClassificationEmail, field: 'from' | 'to' | 'subject' | 'listId'): string | null {
+function fieldValue(email: ClassificationEmail, field: 'from' | 'to' | 'subject' | 'listId' | 'body'): string | null {
   switch (field) {
     case 'from':
       return email.from.map(formatAddress).join(', ');
@@ -24,7 +24,27 @@ function fieldValue(email: ClassificationEmail, field: 'from' | 'to' | 'subject'
       return email.subject;
     case 'listId':
       return email.headers['list-id'] ?? null;
+    case 'body':
+      return email.textBody ?? null;
   }
+}
+
+/** True when every matcher in the rule match matches the email (body is only used when configured). */
+export function matchesRuleMatch(match: RuleMatchConfig, email: ClassificationEmail): boolean {
+  for (const field of ['from', 'to', 'subject', 'listId', 'body'] as const) {
+    const matcher = match[field];
+    if (matcher === undefined) continue;
+    const value = fieldValue(email, field);
+    if (value === null || !matchesText(value, matcher)) return false;
+  }
+  if (match.header) {
+    const headers = Array.isArray(match.header) ? match.header : [match.header];
+    for (const h of headers) {
+      const value = email.headers[h.name.toLowerCase()];
+      if (value === undefined || !matchesText(value, h.value)) return false;
+    }
+  }
+  return true;
 }
 
 export interface RuleMatch {
@@ -37,27 +57,8 @@ export interface RuleMatch {
 export function evaluateRules(rules: RuleConfig[], email: ClassificationEmail): RuleMatch[] {
   const matched: RuleMatch[] = [];
   for (const rule of rules) {
-    let ok = true;
-    for (const field of ['from', 'to', 'subject', 'listId'] as const) {
-      const matcher = rule.match[field];
-      if (matcher === undefined) continue;
-      const value = fieldValue(email, field);
-      if (value === null || !matchesText(value, matcher)) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok && rule.match.header) {
-      const headers = Array.isArray(rule.match.header) ? rule.match.header : [rule.match.header];
-      for (const h of headers) {
-        const value = email.headers[h.name.toLowerCase()];
-        if (value === undefined || !matchesText(value, h.value)) {
-          ok = false;
-          break;
-        }
-      }
-    }
-    if (ok) matched.push({ ruleId: rule.id, labels: [...rule.labels], ...(rule.note ? { note: rule.note } : {}) });
+    if (!matchesRuleMatch(rule.match, email)) continue;
+    matched.push({ ruleId: rule.id, labels: [...rule.labels], ...(rule.note ? { note: rule.note } : {}) });
   }
   return matched;
 }

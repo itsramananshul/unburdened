@@ -8,7 +8,8 @@ import { dirname } from 'node:path';
 
 export type JobStatus = 'queued' | 'running' | 'done' | 'dead' | 'superseded';
 export type ChangeStatus = 'pending' | 'applied' | 'skipped' | 'failed' | 'conflict' | 'undone';
-export type RunKind = 'backfill' | 'sync' | 'undo';
+export type ChangeOp = 'label' | 'undo' | 'archive' | 'archive-undo' | 'snooze' | 'followup';
+export type RunKind = 'backfill' | 'sync' | 'undo' | 'archive' | 'snooze' | 'followup' | 'briefing' | 'webhook';
 export type RunStatus = 'running' | 'done' | 'completed_with_errors' | 'failed';
 
 export interface RunRow {
@@ -40,6 +41,7 @@ export interface JobRow {
 
 export interface EmailMirrorRow {
   emailId: string;
+  threadId: string | null;
   contentHash: string;
   blobId: string | null;
   size: number | null;
@@ -55,7 +57,7 @@ export interface ChangeRow {
   id: number;
   runId: number;
   emailId: string;
-  op: 'label' | 'undo';
+  op: ChangeOp;
   beforeKeywords: string[];
   beforeMailboxIds: string[];
   afterKeywords: string[];
@@ -63,6 +65,8 @@ export interface ChangeRow {
   addedLabels: string[];
   addedKeywords: string[];
   addedMailboxIds: string[];
+  removedKeywords: string[];
+  removedMailboxIds: string[];
   reason: Record<string, unknown>;
   status: ChangeStatus;
   createdAt: number;
@@ -113,6 +117,94 @@ export interface MailboxRow {
   parentId: string | null;
   role: string | null;
   sortOrder: number | null;
+}
+
+export interface PriorityRow {
+  emailId: string;
+  contentHash: string;
+  priority: 'important' | 'other';
+  confidence: number;
+  source: 'rule' | 'model' | 'default';
+  reason: string;
+  ruleId: string | null;
+  decidedAt: string;
+}
+
+export interface AuditEventRow {
+  id: number;
+  kind: string;
+  emailId: string | null;
+  threadId: string | null;
+  subject: string | null;
+  detail: Record<string, unknown>;
+  createdAt: number;
+}
+
+export type SnoozeStatus = 'pending' | 'firing' | 'returned' | 'cancelled' | 'gone';
+
+export interface SnoozeRow {
+  id: number;
+  emailId: string;
+  mailboxId: string;
+  optionId: string;
+  wakeAt: number;
+  status: SnoozeStatus;
+  subject: string | null;
+  createdAt: number;
+  updatedAt: number;
+  firedAt: number | null;
+}
+
+export type FollowUpStatus = 'pending' | 'firing' | 'notified' | 'cancelled-reply' | 'cancelled-optout' | 'cancelled' | 'gone';
+
+export interface FollowUpRow {
+  id: number;
+  emailId: string;
+  threadId: string | null;
+  contentHash: string | null;
+  subject: string | null;
+  toText: string | null;
+  asks: boolean;
+  confidence: number | null;
+  reason: string | null;
+  dueAt: number;
+  status: FollowUpStatus;
+  createdAt: number;
+  updatedAt: number;
+  firedAt: number | null;
+}
+
+export interface FollowUpOptoutRow {
+  emailId: string;
+  threadId: string | null;
+  createdAt: number;
+}
+
+export type BriefingStatus = 'building' | 'created' | 'failed';
+
+export interface BriefingRow {
+  localDate: string;
+  status: BriefingStatus;
+  emailId: string | null;
+  subject: string | null;
+  content: string | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type WebhookDeliveryStatus = 'pending' | 'sent' | 'failed';
+
+export interface WebhookDeliveryRow {
+  id: number;
+  emailId: string;
+  contentHash: string;
+  status: WebhookDeliveryStatus;
+  attempts: number;
+  lastStatus: number | null;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
 }
 
 const SCHEMA_V1 = `
@@ -241,7 +333,103 @@ CREATE TABLE IF NOT EXISTS mailboxes (
 );
 `;
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
+
+// Milestone 2: inbox autopilot tables (priority, audit events, snoozes, follow-ups,
+// briefings, webhook deliveries) plus thread ids and removed-item tracking on changes.
+const SCHEMA_V2 = `
+ALTER TABLE emails ADD COLUMN thread_id TEXT;
+ALTER TABLE changes ADD COLUMN removed_keywords TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE changes ADD COLUMN removed_mailbox_ids TEXT NOT NULL DEFAULT '[]';
+
+CREATE TABLE IF NOT EXISTS priorities (
+  email_id TEXT PRIMARY KEY,
+  content_hash TEXT NOT NULL,
+  priority TEXT NOT NULL,
+  confidence REAL NOT NULL,
+  source TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  rule_id TEXT,
+  decided_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  email_id TEXT,
+  thread_id TEXT,
+  subject TEXT,
+  detail TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_events_email ON audit_events (email_id);
+CREATE INDEX IF NOT EXISTS audit_events_kind ON audit_events (kind);
+
+CREATE TABLE IF NOT EXISTS snoozes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email_id TEXT NOT NULL,
+  mailbox_id TEXT NOT NULL,
+  option_id TEXT NOT NULL,
+  wake_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  subject TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  fired_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS snoozes_due ON snoozes (status, wake_at);
+CREATE INDEX IF NOT EXISTS snoozes_email ON snoozes (email_id);
+
+CREATE TABLE IF NOT EXISTS followups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email_id TEXT NOT NULL UNIQUE,
+  thread_id TEXT,
+  content_hash TEXT,
+  subject TEXT,
+  to_text TEXT,
+  asks INTEGER NOT NULL DEFAULT 1,
+  confidence REAL,
+  reason TEXT,
+  due_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  fired_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS followups_due ON followups (status, due_at);
+CREATE INDEX IF NOT EXISTS followups_thread ON followups (thread_id);
+
+CREATE TABLE IF NOT EXISTS followup_optouts (
+  email_id TEXT PRIMARY KEY,
+  thread_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS followup_optouts_thread ON followup_optouts (thread_id);
+
+CREATE TABLE IF NOT EXISTS briefings (
+  local_date TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  email_id TEXT,
+  subject TEXT,
+  content TEXT,
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email_id TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_status INTEGER,
+  last_error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (email_id, content_hash)
+);
+`;
 
 function parseJson<T>(text: string | null | undefined, fallback: T): T {
   if (text === null || text === undefined) return fallback;
@@ -263,7 +451,7 @@ function uniqueSorted(list: string[]): string[] {
 export interface NewChangeInput {
   runId: number;
   emailId: string;
-  op?: 'label' | 'undo';
+  op?: ChangeOp;
   beforeKeywords: string[];
   beforeMailboxIds: string[];
   afterKeywords: string[];
@@ -271,6 +459,8 @@ export interface NewChangeInput {
   addedLabels?: string[];
   addedKeywords?: string[];
   addedMailboxIds?: string[];
+  removedKeywords?: string[];
+  removedMailboxIds?: string[];
   reason: Record<string, unknown>;
   now?: number;
 }
@@ -294,6 +484,12 @@ export class Store {
     if (version < 1) {
       this.transaction(() => {
         this.db.exec(SCHEMA_V1);
+        this.db.exec('PRAGMA user_version = 1');
+      });
+    }
+    if (version < 2) {
+      this.transaction(() => {
+        this.db.exec(SCHEMA_V2);
         this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       });
     }
@@ -562,6 +758,7 @@ export class Store {
   private mapMirror(r: Record<string, unknown>): EmailMirrorRow {
     return {
       emailId: String(r.email_id),
+      threadId: (r.thread_id as string | null) ?? null,
       contentHash: str(r.content_hash ?? ''),
       blobId: (r.blob_id as string | null) ?? null,
       size: r.size === null || r.size === undefined ? null : Number(r.size),
@@ -576,6 +773,7 @@ export class Store {
 
   upsertMirror(input: {
     emailId: string;
+    threadId?: string | null;
     contentHash?: string;
     blobId?: string | null;
     size?: number | null;
@@ -589,14 +787,16 @@ export class Store {
     const now = input.now ?? Date.now();
     const prev = this.getMirror(input.emailId);
     this.stmt(
-      `INSERT INTO emails (email_id, content_hash, blob_id, size, subject, from_text, received_at, keywords, mailbox_ids, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO emails (email_id, thread_id, content_hash, blob_id, size, subject, from_text, received_at, keywords, mailbox_ids, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(email_id) DO UPDATE SET
+         thread_id = excluded.thread_id,
          content_hash = excluded.content_hash, blob_id = excluded.blob_id, size = excluded.size,
          subject = excluded.subject, from_text = excluded.from_text, received_at = excluded.received_at,
          keywords = excluded.keywords, mailbox_ids = excluded.mailbox_ids, updated_at = excluded.updated_at`,
     ).run(
       input.emailId,
+      input.threadId !== undefined ? input.threadId : (prev?.threadId ?? null),
       input.contentHash ?? prev?.contentHash ?? '',
       input.blobId !== undefined ? input.blobId : (prev?.blobId ?? null),
       input.size !== undefined ? input.size : (prev?.size ?? null),
@@ -618,6 +818,10 @@ export class Store {
     return (this.stmt('SELECT * FROM emails ORDER BY email_id LIMIT ?').all(limit) as Record<string, unknown>[]).map((r) => this.mapMirror(r));
   }
 
+  listMirrorsByThread(threadId: string): EmailMirrorRow[] {
+    return (this.stmt('SELECT * FROM emails WHERE thread_id = ? ORDER BY email_id').all(threadId) as Record<string, unknown>[]).map((r) => this.mapMirror(r));
+  }
+
   deleteMirror(emailId: string): void {
     this.stmt('DELETE FROM emails WHERE email_id = ?').run(emailId);
   }
@@ -629,7 +833,7 @@ export class Store {
       id: Number(r.id),
       runId: Number(r.run_id),
       emailId: String(r.email_id),
-      op: String(r.op) as 'label' | 'undo',
+      op: String(r.op) as ChangeOp,
       beforeKeywords: parseJson<string[]>(r.before_keywords as string, []),
       beforeMailboxIds: parseJson<string[]>(r.before_mailbox_ids as string, []),
       afterKeywords: parseJson<string[]>(r.after_keywords as string, []),
@@ -637,6 +841,8 @@ export class Store {
       addedLabels: parseJson<string[]>(r.added_labels as string, []),
       addedKeywords: parseJson<string[]>(r.added_keywords as string, []),
       addedMailboxIds: parseJson<string[]>(r.added_mailbox_ids as string, []),
+      removedKeywords: parseJson<string[]>(r.removed_keywords as string, []),
+      removedMailboxIds: parseJson<string[]>(r.removed_mailbox_ids as string, []),
       reason: parseJson<Record<string, unknown>>(r.reason as string, {}),
       status: String(r.status) as ChangeStatus,
       createdAt: Number(r.created_at),
@@ -650,8 +856,8 @@ export class Store {
   /** Insert an audit row in 'pending' state before touching the server. */
   insertPendingChange(input: NewChangeInput): number {
     const res = this.stmt(
-      `INSERT INTO changes (run_id, email_id, op, before_keywords, before_mailbox_ids, after_keywords, after_mailbox_ids, added_labels, added_keywords, added_mailbox_ids, reason, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+      `INSERT INTO changes (run_id, email_id, op, before_keywords, before_mailbox_ids, after_keywords, after_mailbox_ids, added_labels, added_keywords, added_mailbox_ids, removed_keywords, removed_mailbox_ids, reason, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
     ).run(
       input.runId,
       input.emailId,
@@ -663,6 +869,8 @@ export class Store {
       JSON.stringify(input.addedLabels ?? []),
       JSON.stringify(uniqueSorted(input.addedKeywords ?? [])),
       JSON.stringify(uniqueSorted(input.addedMailboxIds ?? [])),
+      JSON.stringify(uniqueSorted(input.removedKeywords ?? [])),
+      JSON.stringify(uniqueSorted(input.removedMailboxIds ?? [])),
       JSON.stringify(input.reason),
       input.now ?? Date.now(),
     );
@@ -873,5 +1081,418 @@ export class Store {
       role: (r.role as string | null) ?? null,
       sortOrder: r.sort_order === null || r.sort_order === undefined ? null : Number(r.sort_order),
     }));
+  }
+
+  // ---------- priorities ----------
+
+  savePriority(input: {
+    emailId: string;
+    contentHash: string;
+    priority: 'important' | 'other';
+    confidence: number;
+    source: 'rule' | 'model' | 'default';
+    reason: string;
+    ruleId?: string | null;
+    now?: Date;
+  }): void {
+    this.stmt(
+      `INSERT INTO priorities (email_id, content_hash, priority, confidence, source, reason, rule_id, decided_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(email_id) DO UPDATE SET
+         content_hash = excluded.content_hash, priority = excluded.priority, confidence = excluded.confidence,
+         source = excluded.source, reason = excluded.reason, rule_id = excluded.rule_id, decided_at = excluded.decided_at`,
+    ).run(
+      input.emailId,
+      input.contentHash,
+      input.priority,
+      input.confidence,
+      input.source,
+      input.reason,
+      input.ruleId ?? null,
+      (input.now ?? new Date()).toISOString(),
+    );
+  }
+
+  getPriority(emailId: string): PriorityRow | null {
+    const r = this.stmt('SELECT * FROM priorities WHERE email_id = ?').get(emailId) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      emailId: String(r.email_id),
+      contentHash: String(r.content_hash),
+      priority: String(r.priority) as 'important' | 'other',
+      confidence: Number(r.confidence),
+      source: String(r.source) as 'rule' | 'model' | 'default',
+      reason: String(r.reason),
+      ruleId: (r.rule_id as string | null) ?? null,
+      decidedAt: String(r.decided_at),
+    };
+  }
+
+  // ---------- audit events ----------
+
+  addAuditEvent(input: { kind: string; emailId?: string | null; threadId?: string | null; subject?: string | null; detail?: Record<string, unknown>; now?: number }): number {
+    const res = this.stmt('INSERT INTO audit_events (kind, email_id, thread_id, subject, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      input.kind,
+      input.emailId ?? null,
+      input.threadId ?? null,
+      input.subject ?? null,
+      JSON.stringify(input.detail ?? {}),
+      input.now ?? Date.now(),
+    );
+    return Number(res.lastInsertRowid);
+  }
+
+  private mapAuditEvent(r: Record<string, unknown>): AuditEventRow {
+    return {
+      id: Number(r.id),
+      kind: String(r.kind),
+      emailId: (r.email_id as string | null) ?? null,
+      threadId: (r.thread_id as string | null) ?? null,
+      subject: (r.subject as string | null) ?? null,
+      detail: parseJson<Record<string, unknown>>(r.detail as string, {}),
+      createdAt: Number(r.created_at),
+    };
+  }
+
+  listAuditEvents(filter: { emailId?: string; kind?: string; limit?: number } = {}): AuditEventRow[] {
+    const limit = filter.limit ?? 200;
+    if (filter.emailId && filter.kind) {
+      return (this.stmt('SELECT * FROM audit_events WHERE email_id = ? AND kind = ? ORDER BY id DESC LIMIT ?').all(filter.emailId, filter.kind, limit) as Record<string, unknown>[]).map((r) => this.mapAuditEvent(r));
+    }
+    if (filter.emailId) {
+      return (this.stmt('SELECT * FROM audit_events WHERE email_id = ? ORDER BY id DESC LIMIT ?').all(filter.emailId, limit) as Record<string, unknown>[]).map((r) => this.mapAuditEvent(r));
+    }
+    if (filter.kind) {
+      return (this.stmt('SELECT * FROM audit_events WHERE kind = ? ORDER BY id DESC LIMIT ?').all(filter.kind, limit) as Record<string, unknown>[]).map((r) => this.mapAuditEvent(r));
+    }
+    return (this.stmt('SELECT * FROM audit_events ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[]).map((r) => this.mapAuditEvent(r));
+  }
+
+  // ---------- snoozes ----------
+
+  private mapSnooze(r: Record<string, unknown>): SnoozeRow {
+    return {
+      id: Number(r.id),
+      emailId: String(r.email_id),
+      mailboxId: String(r.mailbox_id),
+      optionId: String(r.option_id),
+      wakeAt: Number(r.wake_at),
+      status: String(r.status) as SnoozeStatus,
+      subject: (r.subject as string | null) ?? null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+      firedAt: r.fired_at === null || r.fired_at === undefined ? null : Number(r.fired_at),
+    };
+  }
+
+  getPendingSnoozeForEmail(emailId: string): SnoozeRow | null {
+    const r = this.stmt("SELECT * FROM snoozes WHERE email_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1").get(emailId) as Record<string, unknown> | undefined;
+    return r ? this.mapSnooze(r) : null;
+  }
+
+  getSnooze(id: number): SnoozeRow | null {
+    const r = this.stmt('SELECT * FROM snoozes WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapSnooze(r) : null;
+  }
+
+  insertSnooze(input: { emailId: string; mailboxId: string; optionId: string; wakeAt: number; subject?: string | null; now?: number }): number {
+    const now = input.now ?? Date.now();
+    const res = this.stmt(
+      "INSERT INTO snoozes (email_id, mailbox_id, option_id, wake_at, status, subject, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)",
+    ).run(input.emailId, input.mailboxId, input.optionId, input.wakeAt, input.subject ?? null, now, now);
+    return Number(res.lastInsertRowid);
+  }
+
+  rescheduleSnooze(id: number, input: { mailboxId: string; optionId: string; wakeAt: number; subject?: string | null; now?: number }): void {
+    const now = input.now ?? Date.now();
+    this.stmt("UPDATE snoozes SET mailbox_id = ?, option_id = ?, wake_at = ?, subject = COALESCE(?, subject), updated_at = ? WHERE id = ? AND status = 'pending'").run(
+      input.mailboxId,
+      input.optionId,
+      input.wakeAt,
+      input.subject ?? null,
+      now,
+      id,
+    );
+  }
+
+  cancelSnooze(id: number, now: number = Date.now()): void {
+    this.stmt("UPDATE snoozes SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'pending'").run(now, id);
+  }
+
+  cancelSnoozesForEmail(emailId: string, now: number = Date.now()): number {
+    const res = this.stmt("UPDATE snoozes SET status = 'cancelled', updated_at = ? WHERE email_id = ? AND status = 'pending'").run(now, emailId);
+    return Number(res.changes ?? 0);
+  }
+
+  markSnoozeStatus(id: number, status: SnoozeStatus, now: number = Date.now()): void {
+    this.stmt('UPDATE snoozes SET status = ?, updated_at = ? WHERE id = ?').run(status, now, id);
+  }
+
+  markSnoozeReturned(id: number, now: number): void {
+    this.stmt("UPDATE snoozes SET status = 'returned', fired_at = ?, updated_at = ? WHERE id = ?").run(now, now, id);
+  }
+
+  claimDueSnoozes(now: number): SnoozeRow[] {
+    return this.transaction(() => {
+      const rows = this.stmt("SELECT * FROM snoozes WHERE status = 'pending' AND wake_at <= ? ORDER BY wake_at, id").all(now) as Record<string, unknown>[];
+      for (const r of rows) {
+        this.stmt("UPDATE snoozes SET status = 'firing', updated_at = ? WHERE id = ? AND status = 'pending'").run(now, Number(r.id));
+      }
+      return rows.map((r) => this.mapSnooze(r));
+    });
+  }
+
+  listFiringSnoozes(): SnoozeRow[] {
+    return (this.stmt("SELECT * FROM snoozes WHERE status = 'firing' ORDER BY id").all() as Record<string, unknown>[]).map((r) => this.mapSnooze(r));
+  }
+
+  listSnoozes(filter: { status?: SnoozeStatus; emailId?: string; limit?: number } = {}): SnoozeRow[] {
+    const limit = filter.limit ?? 200;
+    if (filter.status && filter.emailId) {
+      return (this.stmt('SELECT * FROM snoozes WHERE status = ? AND email_id = ? ORDER BY id DESC LIMIT ?').all(filter.status, filter.emailId, limit) as Record<string, unknown>[]).map((r) => this.mapSnooze(r));
+    }
+    if (filter.status) {
+      return (this.stmt('SELECT * FROM snoozes WHERE status = ? ORDER BY id DESC LIMIT ?').all(filter.status, limit) as Record<string, unknown>[]).map((r) => this.mapSnooze(r));
+    }
+    if (filter.emailId) {
+      return (this.stmt('SELECT * FROM snoozes WHERE email_id = ? ORDER BY id DESC LIMIT ?').all(filter.emailId, limit) as Record<string, unknown>[]).map((r) => this.mapSnooze(r));
+    }
+    return (this.stmt('SELECT * FROM snoozes ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[]).map((r) => this.mapSnooze(r));
+  }
+
+  nextSnoozeDue(): number | null {
+    const row = this.stmt("SELECT MIN(wake_at) AS t FROM snoozes WHERE status = 'pending'").get() as { t: number | null } | undefined;
+    return row && row.t !== null && row.t !== undefined ? Number(row.t) : null;
+  }
+
+  // ---------- follow-ups ----------
+
+  private mapFollowUp(r: Record<string, unknown>): FollowUpRow {
+    return {
+      id: Number(r.id),
+      emailId: String(r.email_id),
+      threadId: (r.thread_id as string | null) ?? null,
+      contentHash: (r.content_hash as string | null) ?? null,
+      subject: (r.subject as string | null) ?? null,
+      toText: (r.to_text as string | null) ?? null,
+      asks: Number(r.asks) === 1,
+      confidence: r.confidence === null || r.confidence === undefined ? null : Number(r.confidence),
+      reason: (r.reason as string | null) ?? null,
+      dueAt: Number(r.due_at),
+      status: String(r.status) as FollowUpStatus,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+      firedAt: r.fired_at === null || r.fired_at === undefined ? null : Number(r.fired_at),
+    };
+  }
+
+  getFollowUpByEmail(emailId: string): FollowUpRow | null {
+    const r = this.stmt('SELECT * FROM followups WHERE email_id = ?').get(emailId) as Record<string, unknown> | undefined;
+    return r ? this.mapFollowUp(r) : null;
+  }
+
+  getFollowUp(id: number): FollowUpRow | null {
+    const r = this.stmt('SELECT * FROM followups WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return r ? this.mapFollowUp(r) : null;
+  }
+
+  insertFollowUp(input: {
+    emailId: string;
+    threadId: string | null;
+    contentHash: string | null;
+    subject: string | null;
+    toText: string | null;
+    asks: boolean;
+    confidence: number | null;
+    reason: string | null;
+    dueAt: number;
+    now?: number;
+  }): number {
+    const now = input.now ?? Date.now();
+    const res = this.stmt(
+      `INSERT INTO followups (email_id, thread_id, content_hash, subject, to_text, asks, confidence, reason, due_at, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+    ).run(input.emailId, input.threadId, input.contentHash, input.subject, input.toText, input.asks ? 1 : 0, input.confidence, input.reason, input.dueAt, now, now);
+    return Number(res.lastInsertRowid);
+  }
+
+  cancelPendingFollowUpsForThread(threadId: string, status: FollowUpStatus, now: number = Date.now()): number {
+    const res = this.stmt("UPDATE followups SET status = ?, updated_at = ? WHERE thread_id = ? AND status = 'pending'").run(status, now, threadId);
+    return Number(res.changes ?? 0);
+  }
+
+  cancelPendingFollowUpForEmail(emailId: string, status: FollowUpStatus, now: number = Date.now()): number {
+    const res = this.stmt("UPDATE followups SET status = ?, updated_at = ? WHERE email_id = ? AND status = 'pending'").run(status, now, emailId);
+    return Number(res.changes ?? 0);
+  }
+
+  markFollowUpStatus(id: number, status: FollowUpStatus, now: number = Date.now()): void {
+    this.stmt('UPDATE followups SET status = ?, updated_at = ? WHERE id = ?').run(status, now, id);
+  }
+
+  markFollowUpNotified(id: number, now: number): void {
+    this.stmt("UPDATE followups SET status = 'notified', fired_at = ?, updated_at = ? WHERE id = ?").run(now, now, id);
+  }
+
+  claimDueFollowUps(now: number): FollowUpRow[] {
+    return this.transaction(() => {
+      const rows = this.stmt("SELECT * FROM followups WHERE status = 'pending' AND asks = 1 AND due_at <= ? ORDER BY due_at, id").all(now) as Record<string, unknown>[];
+      for (const r of rows) {
+        this.stmt("UPDATE followups SET status = 'firing', updated_at = ? WHERE id = ? AND status = 'pending'").run(now, Number(r.id));
+      }
+      return rows.map((r) => this.mapFollowUp(r));
+    });
+  }
+
+  listFiringFollowUps(): FollowUpRow[] {
+    return (this.stmt("SELECT * FROM followups WHERE status = 'firing' ORDER BY id").all() as Record<string, unknown>[]).map((r) => this.mapFollowUp(r));
+  }
+
+  listFollowUps(filter: { status?: FollowUpStatus; emailId?: string; limit?: number } = {}): FollowUpRow[] {
+    const limit = filter.limit ?? 200;
+    if (filter.status && filter.emailId) {
+      return (this.stmt('SELECT * FROM followups WHERE status = ? AND email_id = ? ORDER BY id DESC LIMIT ?').all(filter.status, filter.emailId, limit) as Record<string, unknown>[]).map((r) => this.mapFollowUp(r));
+    }
+    if (filter.status) {
+      return (this.stmt('SELECT * FROM followups WHERE status = ? ORDER BY id DESC LIMIT ?').all(filter.status, limit) as Record<string, unknown>[]).map((r) => this.mapFollowUp(r));
+    }
+    if (filter.emailId) {
+      return (this.stmt('SELECT * FROM followups WHERE email_id = ? ORDER BY id DESC LIMIT ?').all(filter.emailId, limit) as Record<string, unknown>[]).map((r) => this.mapFollowUp(r));
+    }
+    return (this.stmt('SELECT * FROM followups ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[]).map((r) => this.mapFollowUp(r));
+  }
+
+  nextFollowUpDue(): number | null {
+    const row = this.stmt("SELECT MIN(due_at) AS t FROM followups WHERE status = 'pending' AND asks = 1").get() as { t: number | null } | undefined;
+    return row && row.t !== null && row.t !== undefined ? Number(row.t) : null;
+  }
+
+  addFollowUpOptout(input: { emailId: string; threadId: string | null; now?: number }): void {
+    this.stmt('INSERT INTO followup_optouts (email_id, thread_id, created_at) VALUES (?, ?, ?) ON CONFLICT(email_id) DO UPDATE SET thread_id = excluded.thread_id, created_at = excluded.created_at').run(
+      input.emailId,
+      input.threadId,
+      input.now ?? Date.now(),
+    );
+  }
+
+  isFollowUpOptedOut(emailId: string, threadId: string | null): boolean {
+    const byEmail = this.stmt('SELECT 1 AS x FROM followup_optouts WHERE email_id = ?').get(emailId) as { x: number } | undefined;
+    if (byEmail) return true;
+    if (threadId !== null) {
+      const byThread = this.stmt('SELECT 1 AS x FROM followup_optouts WHERE thread_id = ?').get(threadId) as { x: number } | undefined;
+      if (byThread) return true;
+    }
+    return false;
+  }
+
+  listFollowUpOptouts(): FollowUpOptoutRow[] {
+    return (this.stmt('SELECT * FROM followup_optouts ORDER BY created_at DESC').all() as Record<string, unknown>[]).map((r) => ({
+      emailId: String(r.email_id),
+      threadId: (r.thread_id as string | null) ?? null,
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  // ---------- briefings ----------
+
+  private mapBriefing(r: Record<string, unknown>): BriefingRow {
+    return {
+      localDate: String(r.local_date),
+      status: String(r.status) as BriefingStatus,
+      emailId: (r.email_id as string | null) ?? null,
+      subject: (r.subject as string | null) ?? null,
+      content: (r.content as string | null) ?? null,
+      error: (r.error as string | null) ?? null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  getBriefing(localDate: string): BriefingRow | null {
+    const r = this.stmt('SELECT * FROM briefings WHERE local_date = ?').get(localDate) as Record<string, unknown> | undefined;
+    return r ? this.mapBriefing(r) : null;
+  }
+
+  /** Create today's briefing row in 'building' state if it does not exist yet. */
+  claimBriefing(localDate: string, now: number = Date.now()): { row: BriefingRow; claimed: boolean } {
+    return this.transaction(() => {
+      const existing = this.getBriefing(localDate);
+      if (existing) return { row: existing, claimed: false };
+      this.stmt("INSERT INTO briefings (local_date, status, created_at, updated_at) VALUES (?, 'building', ?, ?)").run(localDate, now, now);
+      return { row: this.getBriefing(localDate)!, claimed: true };
+    });
+  }
+
+  saveBriefingContent(localDate: string, input: { subject: string; content: string; now?: number }): void {
+    this.stmt("UPDATE briefings SET subject = ?, content = ?, error = NULL, updated_at = ? WHERE local_date = ? AND status != 'created'").run(
+      input.subject,
+      input.content,
+      input.now ?? Date.now(),
+      localDate,
+    );
+  }
+
+  markBriefingCreated(localDate: string, emailId: string, now: number = Date.now()): void {
+    this.stmt("UPDATE briefings SET status = 'created', email_id = ?, error = NULL, updated_at = ? WHERE local_date = ?").run(emailId, now, localDate);
+  }
+
+  markBriefingFailed(localDate: string, error: string, now: number = Date.now()): void {
+    this.stmt("UPDATE briefings SET status = 'failed', error = ?, updated_at = ? WHERE local_date = ?").run(error.slice(0, 500), now, localDate);
+  }
+
+  /** Put a failed briefing back into 'building' so the next scheduler tick retries it. */
+  retryBriefing(localDate: string, now: number = Date.now()): void {
+    this.stmt("UPDATE briefings SET status = 'building', error = NULL, updated_at = ? WHERE local_date = ? AND status = 'failed'").run(now, localDate);
+  }
+
+  listBriefings(limit = 30): BriefingRow[] {
+    return (this.stmt('SELECT * FROM briefings ORDER BY local_date DESC LIMIT ?').all(limit) as Record<string, unknown>[]).map((r) => this.mapBriefing(r));
+  }
+
+  // ---------- webhook deliveries ----------
+
+  private mapWebhookDelivery(r: Record<string, unknown>): WebhookDeliveryRow {
+    return {
+      id: Number(r.id),
+      emailId: String(r.email_id),
+      contentHash: String(r.content_hash),
+      status: String(r.status) as WebhookDeliveryStatus,
+      attempts: Number(r.attempts),
+      lastStatus: r.last_status === null || r.last_status === undefined ? null : Number(r.last_status),
+      lastError: (r.last_error as string | null) ?? null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  getWebhookDelivery(emailId: string, contentHash: string): WebhookDeliveryRow | null {
+    const r = this.stmt('SELECT * FROM webhook_deliveries WHERE email_id = ? AND content_hash = ?').get(emailId, contentHash) as Record<string, unknown> | undefined;
+    return r ? this.mapWebhookDelivery(r) : null;
+  }
+
+  /** Create a pending delivery row if absent. shouldSend is false once a delivery succeeded. */
+  ensureWebhookDelivery(emailId: string, contentHash: string, now: number = Date.now()): { delivery: WebhookDeliveryRow; shouldSend: boolean } {
+    this.stmt("INSERT INTO webhook_deliveries (email_id, content_hash, status, created_at, updated_at) VALUES (?, ?, 'pending', ?, ?) ON CONFLICT(email_id, content_hash) DO NOTHING").run(
+      emailId,
+      contentHash,
+      now,
+      now,
+    );
+    const delivery = this.getWebhookDelivery(emailId, contentHash)!;
+    return { delivery, shouldSend: delivery.status !== 'sent' };
+  }
+
+  markWebhookResult(id: number, result: { status: 'sent' | 'failed'; lastStatus: number | null; lastError: string | null; now?: number }): void {
+    this.stmt('UPDATE webhook_deliveries SET status = ?, attempts = attempts + 1, last_status = ?, last_error = ?, updated_at = ? WHERE id = ?').run(
+      result.status,
+      result.lastStatus,
+      result.lastError === null ? null : result.lastError.slice(0, 500),
+      result.now ?? Date.now(),
+      id,
+    );
+  }
+
+  listWebhookDeliveries(limit = 200): WebhookDeliveryRow[] {
+    return (this.stmt('SELECT * FROM webhook_deliveries ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[]).map((r) => this.mapWebhookDelivery(r));
   }
 }

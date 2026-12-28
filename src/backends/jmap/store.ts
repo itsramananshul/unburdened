@@ -5,9 +5,11 @@
 // MailStore. Secrets are read here from the env vars named in the config and are never
 // included in error messages or logs.
 
+import { randomUUID } from 'node:crypto';
 import { readSecret, type AppConfig, type EnvMap } from '../../config.ts';
 import {
   CannotCalculateChangesError,
+  type CreateEmailInput,
   type EmailQuery,
   type EmailQueryResult,
   type GetEmailsOptions,
@@ -87,9 +89,11 @@ export class JmapMailStore implements MailStore {
   // ---- emails (read) ----
 
   async queryEmails(query: EmailQuery = {}): Promise<EmailQueryResult> {
-    const since = query.since ?? null;
+    const filter: Record<string, unknown> = {};
+    if (query.since !== undefined && query.since !== null) filter.after = query.since;
+    if (query.mailboxId !== undefined && query.mailboxId !== null) filter.inMailbox = query.mailboxId;
     const res = await this.client.queryEmails({
-      ...(since !== null ? { filter: { after: since } } : {}),
+      ...(Object.keys(filter).length > 0 ? { filter } : {}),
       sort: [{ property: 'receivedAt', isAscending: false }],
       ...(query.limit !== undefined ? { limit: query.limit } : {}),
       ...(query.position !== undefined ? { position: query.position } : {}),
@@ -125,6 +129,24 @@ export class JmapMailStore implements MailStore {
       for (const e of res.list) out.set(e.id, metaFromJmap(e));
     }
     return out;
+  }
+
+  async createEmail(input: CreateEmailInput): Promise<{ id: string }> {
+    if (input.mailboxIds.length === 0) throw new Error('createEmail needs at least one mailbox');
+    const raw = buildRfc5322Message(input);
+    const bytes = new TextEncoder().encode(raw);
+    const uploaded = await this.client.uploadBlob(bytes, 'message/rfc822');
+    const mailboxIds: Record<string, true> = {};
+    for (const id of input.mailboxIds) mailboxIds[id] = true;
+    const keywords: Record<string, true> = {};
+    for (const k of input.keywords ?? []) keywords[k] = true;
+    const created = await this.client.importEmail({
+      blobId: uploaded.blobId,
+      mailboxIds,
+      ...(Object.keys(keywords).length > 0 ? { keywords } : {}),
+      ...(input.receivedAt !== undefined ? { receivedAt: input.receivedAt } : {}),
+    });
+    return { id: created.id };
   }
 
   // ---- emails (write) ----
@@ -193,6 +215,53 @@ export class JmapMailStore implements MailStore {
       throw err;
     }
   }
+}
+
+function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+}
+
+function encodeHeaderWord(value: string): string {
+  const clean = sanitizeHeaderValue(value);
+  if (/^[\x20-\x7e]*$/.test(clean)) return clean;
+  return `=?UTF-8?B?${Buffer.from(clean, 'utf8').toString('base64')}?=`;
+}
+
+function formatHeaderAddress(value: string): string {
+  const clean = sanitizeHeaderValue(value);
+  const m = /^(.*?)\s*<([^>]+)>$/.exec(clean);
+  if (m) {
+    const name = m[1].replace(/^"|"$/g, '').trim();
+    const encoded = name.length > 0 ? encodeHeaderWord(name) : '';
+    return encoded.length > 0 ? `${encoded} <${m[2].trim()}>` : `<${m[2].trim()}>`;
+  }
+  return clean;
+}
+
+/** Build a plain-text RFC 5322 message for JMAP Email/import. Never sends anything. */
+export function buildRfc5322Message(input: CreateEmailInput): string {
+  const date = new Date(input.receivedAt ?? Date.now());
+  let messageId = input.messageId ? sanitizeHeaderValue(input.messageId) : `<${randomUUID()}@unburdened.invalid>`;
+  if (!messageId.startsWith('<')) messageId = `<${messageId}>`;
+  const lines: string[] = [
+    `From: ${formatHeaderAddress(input.from)}`,
+    `To: ${input.to.map(formatHeaderAddress).join(', ')}`,
+  ];
+  if (input.cc && input.cc.length > 0) lines.push(`Cc: ${input.cc.map(formatHeaderAddress).join(', ')}`);
+  lines.push(`Subject: ${encodeHeaderWord(input.subject)}`);
+  lines.push(`Date: ${date.toUTCString()}`);
+  lines.push(`Message-ID: ${messageId}`);
+  lines.push('MIME-Version: 1.0');
+  lines.push('Content-Type: text/plain; charset=utf-8');
+  lines.push('Content-Transfer-Encoding: 8bit');
+  const reserved = new Set(['from', 'to', 'cc', 'subject', 'date', 'message-id', 'mime-version', 'content-type', 'content-transfer-encoding']);
+  for (const [name, value] of Object.entries(input.headers ?? {})) {
+    if (!/^[A-Za-z0-9-]+$/.test(name) || reserved.has(name.toLowerCase())) continue;
+    if (/[\r\n]/.test(value)) continue;
+    lines.push(`${name}: ${value}`);
+  }
+  const body = input.textBody.replace(/\r\n/g, '\n').split('\n').join('\r\n');
+  return lines.join('\r\n') + '\r\n\r\n' + body + (body.endsWith('\r\n') ? '' : '\r\n');
 }
 
 /** Build a JMAP MailStore from the config's jmap section and the named env vars. */

@@ -44,10 +44,28 @@ export function isCannotCalculateChanges(err: unknown): boolean {
 export interface EmailQuery {
   /** Only emails received after this ISO 8601 timestamp. */
   since?: string | null;
+  /** Only emails currently in this mailbox. */
+  mailboxId?: string | null;
   /** Page size. */
   limit?: number;
   /** Offset into the result list. */
   position?: number;
+}
+
+/** A new plain-text email to create directly in the mailbox (never sent over SMTP). */
+export interface CreateEmailInput {
+  /** Mailboxes the new email is filed in; at least one. */
+  mailboxIds: string[];
+  from: string;
+  to: string[];
+  cc?: string[];
+  subject: string;
+  textBody: string;
+  keywords?: string[];
+  /** ISO 8601 timestamp; defaults to now on the server. */
+  receivedAt?: string;
+  messageId?: string;
+  headers?: Record<string, string>;
 }
 
 export interface EmailQueryResult {
@@ -112,6 +130,8 @@ export interface MailStore {
   getEmails(ids: string[], options?: GetEmailsOptions): Promise<GetEmailsResult>;
   /** Lightweight metadata (no body) for the given ids; unknown ids are simply absent. */
   getEmailMeta(ids: string[]): Promise<Map<string, EmailMeta>>;
+  /** Create a new plain-text email filed in the given mailboxes; returns its new id. Never sends mail. */
+  createEmail(input: CreateEmailInput): Promise<{ id: string }>;
 
   // ---- emails (write) ----
   /** Add and/or remove keywords (JMAP keywords, IMAP flags). */

@@ -5,7 +5,7 @@ import type { JmapEmail, JmapMailbox } from './types.ts';
 import type { Mailbox } from '../mail-store.ts';
 
 /** Minimal properties for observing an email's state without its content. */
-export const EMAIL_META_PROPERTIES = ['id', 'blobId', 'size', 'mailboxIds', 'keywords', 'subject', 'from', 'receivedAt', 'messageId'];
+export const EMAIL_META_PROPERTIES = ['id', 'threadId', 'blobId', 'size', 'mailboxIds', 'keywords', 'subject', 'from', 'receivedAt', 'messageId'];
 
 export const BASE_EMAIL_PROPERTIES = [
   'id',
@@ -112,6 +112,7 @@ export function fromJmapEmail(e: JmapEmail, headerNames: string[] = []): Classif
     }));
   return {
     id: e.id,
+    threadId: typeof e.threadId === 'string' ? e.threadId : null,
     blobId: typeof e.blobId === 'string' ? e.blobId : null,
     size: typeof e.size === 'number' ? e.size : null,
     messageId: Array.isArray(e.messageId) ? e.messageId.filter((x): x is string => typeof x === 'string') : [],
@@ -141,6 +142,7 @@ export function metaFromJmap(e: JmapEmail): EmailMeta {
   }
   return {
     emailId: e.id,
+    threadId: typeof e.threadId === 'string' ? e.threadId : null,
     blobId: typeof e.blobId === 'string' ? e.blobId : null,
     size: typeof e.size === 'number' ? e.size : null,
     subject: typeof e.subject === 'string' ? e.subject : null,

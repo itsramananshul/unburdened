@@ -17,6 +17,8 @@ export interface EmailAttachment {
 /** Normalized email as the classifier sees it. */
 export interface ClassificationEmail {
   id: string;
+  /** Backend thread identifier, when the backend has one. */
+  threadId: string | null;
   /** Opaque backend content version; changes whenever the message content changes. */
   blobId: string | null;
   size: number | null;
@@ -39,6 +41,7 @@ export interface ClassificationEmail {
 /** Lightweight view of an email's state (no body), used for change detection and audit. */
 export interface EmailMeta {
   emailId: string;
+  threadId: string | null;
   blobId: string | null;
   size: number | null;
   subject: string | null;
@@ -88,6 +91,7 @@ export function fromText(from: EmailAddress[]): string | null {
 export function metaFromEmail(email: ClassificationEmail): EmailMeta {
   return {
     emailId: email.id,
+    threadId: email.threadId,
     blobId: email.blobId,
     size: email.size,
     subject: email.subject.length > 0 ? email.subject : null,

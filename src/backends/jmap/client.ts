@@ -93,7 +93,7 @@ export class JmapClient {
     return 'Bearer ' + this.auth.token;
   }
 
-  private async httpJson(url: string, init: { method: string; body?: string; headers?: Record<string, string>; what: string }): Promise<unknown> {
+  private async httpJson(url: string, init: { method: string; body?: string | Uint8Array; headers?: Record<string, string>; what: string }): Promise<unknown> {
     const headers: Record<string, string> = {
       Authorization: this.authHeaderValue(),
       Accept: 'application/json',
@@ -104,7 +104,7 @@ export class JmapClient {
       res = await this.fetchImpl(url, {
         method: init.method,
         headers,
-        body: init.body,
+        body: init.body as BodyInit | undefined,
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
@@ -323,6 +323,52 @@ export class JmapClient {
     if (maxChanges !== undefined) args.maxChanges = maxChanges;
     const res = await this.call('Email/changes', args);
     return normalizeChanges(res);
+  }
+
+  /** Upload a raw blob (e.g. an RFC 5322 message) and return its blob id. */
+  async uploadBlob(data: Uint8Array, contentType: string): Promise<{ blobId: string; size: number }> {
+    const session = await this.getSession();
+    if (!session.uploadUrl) throw new Error('JMAP session has no uploadUrl');
+    const url = session.uploadUrl.replace('{accountId}', encodeURIComponent(await this.accountId()));
+    const res = (await this.httpJson(url, {
+      method: 'POST',
+      body: data,
+      headers: { 'Content-Type': contentType },
+      what: 'blob upload',
+    })) as { blobId?: unknown; size?: unknown };
+    if (typeof res?.blobId !== 'string' || res.blobId.length === 0) {
+      throw new Error('JMAP blob upload response is missing blobId');
+    }
+    return { blobId: res.blobId, size: typeof res.size === 'number' ? res.size : data.byteLength };
+  }
+
+  /** Import an uploaded RFC 5322 message as a new email (RFC 8621 Email/import). Never sends mail. */
+  async importEmail(input: {
+    blobId: string;
+    mailboxIds: Record<string, true>;
+    keywords?: Record<string, true>;
+    receivedAt?: string;
+  }): Promise<{ id: string; blobId: string | null; threadId: string | null; size: number | null }> {
+    const emailSpec: Record<string, unknown> = { blobId: input.blobId, mailboxIds: input.mailboxIds };
+    if (input.keywords && Object.keys(input.keywords).length > 0) emailSpec.keywords = input.keywords;
+    if (input.receivedAt !== undefined) emailSpec.receivedAt = input.receivedAt;
+    const args = await this.call('Email/import', {
+      accountId: await this.accountId(),
+      emails: { new1: emailSpec },
+    });
+    const notCreated = args.notCreated as Record<string, { type?: string; description?: string }> | undefined;
+    if (notCreated && notCreated.new1) {
+      throw new JmapMethodError(String(notCreated.new1.type ?? 'unknown'), 'Email/import', notCreated.new1.description);
+    }
+    const created = args.created as Record<string, { id?: unknown; blobId?: unknown; threadId?: unknown; size?: unknown }> | undefined;
+    const c = created?.new1;
+    if (!c || typeof c.id !== 'string') throw new Error('Email/import did not return the created email');
+    return {
+      id: c.id,
+      blobId: typeof c.blobId === 'string' ? c.blobId : null,
+      threadId: typeof c.threadId === 'string' ? c.threadId : null,
+      size: typeof c.size === 'number' ? c.size : null,
+    };
   }
 
   /** Apply a JMAP patch to one email. Throws JmapMethodError (SetError type) if the server rejects it. */

@@ -9,7 +9,12 @@ import type { ClassificationEmail } from '../mail/email.ts';
 import type { ChatMessage } from './prompt.ts';
 import { FakeProvider } from './fake.ts';
 
+export type ProviderTask = 'labels' | 'priority' | 'followup' | 'briefing';
+
 export interface ClassifyRequest {
+  /** Which task the messages are for; defaults to "labels". */
+  task?: ProviderTask;
+  /** The email being judged. For the briefing task it is an empty placeholder; only messages are read. */
   email: ClassificationEmail;
   messages: ChatMessage[];
   allowedLabelIds: string[];
@@ -141,7 +146,13 @@ export class OpenAiProvider implements ClassifierProvider {
 /** Build the provider selected by config. Throws ProviderError (never containing a secret). */
 export function createProvider(config: AiConfig, env: EnvMap): ClassifierProvider {
   if (config.provider === 'fake') {
-    return new FakeProvider({ rules: config.fake?.rules ?? [], model: config.model || 'fake-model' });
+    return new FakeProvider({
+      rules: config.fake?.rules ?? [],
+      priorityRules: config.fake?.priorityRules ?? [],
+      followUpRules: config.fake?.followUpRules ?? [],
+      briefing: config.fake?.briefing,
+      model: config.model || 'fake-model',
+    });
   }
   assertAllowedAiSettings(config.baseUrl, config.model, config.allowedBaseUrls, config.allowedModelPrefixes);
   let apiKey: string | null = null;

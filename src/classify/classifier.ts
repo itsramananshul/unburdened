@@ -108,7 +108,7 @@ export async function classifyEmail(email: ClassificationEmail, ctx: ClassifyCon
     model.model = ctx.provider.model;
     let raw: string | null = null;
     try {
-      const res = await ctx.provider.classify({ email, messages, allowedLabelIds: eligible.map((d) => d.id) });
+      const res = await ctx.provider.classify({ task: 'labels', email, messages, allowedLabelIds: eligible.map((d) => d.id) });
       raw = res.raw;
       model.raw = raw;
       model.model = res.model;

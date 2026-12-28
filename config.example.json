@@ -15,7 +15,7 @@
     "maxBodyChars": 4000
   },
   "labels": {
-    "keywordPrefix": "$ai/",
+    "keywordPrefix": "$label:",
     "defaultMinConfidence": 0.7,
     "maxLabelsPerEmail": 6,
     "categories": [
@@ -104,7 +104,7 @@
     }
   ],
   "apply": {
-    "mirrorMailboxes": true,
+    "mirrorMailboxes": false,
     "mailboxRoot": "AI"
   },
   "worker": {
@@ -120,5 +120,81 @@
   },
   "corrections": {
     "fewShotLimit": 8
+  },
+  "timezone": "UTC",
+  "priority": {
+    "enabled": true,
+    "minConfidence": 0.75,
+    "mailbox": false,
+    "rules": [
+      {
+        "id": "lead-message",
+        "priority": "important",
+        "match": { "from": "lead@example.org" },
+        "reason": "Direct message from the organization lead"
+      },
+      {
+        "id": "automated-notification",
+        "priority": "other",
+        "match": { "from": "notifications@example.com" },
+        "reason": "Automated notification"
+      }
+    ]
+  },
+  "autoArchive": {
+    "enabled": true,
+    "rules": [
+      {
+        "id": "newsletter-archive",
+        "approved": true,
+        "labels": ["newsletters"],
+        "note": "Newsletters can be read later"
+      },
+      {
+        "id": "fyi-archive",
+        "approved": false,
+        "labels": ["fyi"],
+        "note": "Not approved yet: this rule only logs what it would archive"
+      }
+    ]
+  },
+  "snooze": {
+    "enabled": true,
+    "parent": "Snoozed",
+    "options": [
+      { "id": "later-today", "name": "Later Today", "kind": "today", "time": "17:00", "afterMinutes": 60 },
+      { "id": "tomorrow", "name": "Tomorrow", "kind": "tomorrow", "time": "08:00" },
+      { "id": "this-weekend", "name": "This Weekend", "kind": "this-weekend", "time": "09:00" },
+      { "id": "next-week", "name": "Next Week", "kind": "next-week", "time": "08:00" },
+      { "id": "next-month", "name": "Next Month", "kind": "next-month", "time": "08:00" }
+    ]
+  },
+  "followUps": {
+    "enabled": true,
+    "businessDays": 3,
+    "minConfidence": 0.75,
+    "rules": [
+      {
+        "id": "explicit-question",
+        "asks": true,
+        "match": { "body": { "regex": "\\?|please|could you|can you", "flags": "i" } },
+        "reason": "Body asks a question or makes a request"
+      }
+    ]
+  },
+  "briefing": {
+    "enabled": true,
+    "time": "08:00",
+    "from": "briefing@example.com",
+    "to": "owner@example.com",
+    "needsReplyLabel": "needs-reply",
+    "deadlineLabel": "deadline",
+    "maxItems": 10
+  },
+  "webhook": {
+    "enabled": false,
+    "url": "https://hooks.example.org/unburdened",
+    "secretEnv": "UNBURDENED_WEBHOOK_SECRET",
+    "timeoutMs": 5000
   }
 }

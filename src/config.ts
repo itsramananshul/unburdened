@@ -47,6 +47,27 @@ export interface FakeRuleConfig {
   labels: { label: string; confidence: number; reason?: string }[];
 }
 
+export interface FakePriorityRuleConfig {
+  when?: { from?: string; subject?: string; body?: string };
+  priority: 'important' | 'other';
+  confidence: number;
+  reason?: string;
+}
+
+export interface FakeFollowUpRuleConfig {
+  when?: { from?: string; subject?: string; body?: string };
+  asks: boolean;
+  confidence: number;
+  reason?: string;
+}
+
+export interface FakeConfig {
+  rules: FakeRuleConfig[];
+  priorityRules: FakePriorityRuleConfig[];
+  followUpRules: FakeFollowUpRuleConfig[];
+  briefing: string;
+}
+
 export interface AiConfig {
   /** "openai-compatible" talks to any OpenAI-compatible chat completions endpoint; "fake" is for tests. */
   provider: 'openai-compatible' | 'fake';
@@ -64,7 +85,7 @@ export interface AiConfig {
   maxTokens: number | null;
   responseFormat: boolean;
   maxBodyChars: number;
-  fake: { rules: FakeRuleConfig[] } | null;
+  fake: FakeConfig | null;
 }
 
 export type StringMatcher =
@@ -78,6 +99,8 @@ export interface RuleMatchConfig {
   to?: StringMatcher;
   subject?: StringMatcher;
   listId?: StringMatcher;
+  /** Only allowed for priority and follow-up rules, never for label rules. */
+  body?: StringMatcher;
   header?: { name: string; value: StringMatcher }[];
 }
 
@@ -104,7 +127,7 @@ export interface CrossCuttingConfig {
 }
 
 export interface ApplyConfig {
-  /** Also put the email into a real mailbox per label (Mailspring shows folders, not keywords). */
+  /** Also put the email into a real mailbox per label. Off by default: keywords are the tags clients show. */
   mirrorMailboxes: boolean;
   /** Root mailbox under which label mailboxes are created, e.g. AI/Career/Interviews. */
   mailboxRoot: string;
@@ -128,6 +151,88 @@ export interface CorrectionsConfig {
   fewShotLimit: number;
 }
 
+export type PriorityValue = 'important' | 'other';
+
+export interface PriorityRuleConfig {
+  id: string;
+  priority: PriorityValue;
+  match: RuleMatchConfig;
+  reason?: string;
+}
+
+export interface PriorityConfig {
+  /** Off when the priority section is absent; on by default when the section is present. */
+  enabled: boolean;
+  minConfidence: number;
+  /** Also add important emails to a real mailbox (apply.mailboxRoot + "Important"). Off by default. */
+  mailbox: boolean;
+  rules: PriorityRuleConfig[];
+}
+
+export interface AutoArchiveRuleConfig {
+  id: string;
+  /** Only an approved rule acts; unapproved rules just log what they would do. */
+  approved: boolean;
+  labels: string[];
+  /** Top-level rule ids from `rules` whose matches trigger archiving. */
+  rules: string[];
+  note?: string;
+}
+
+export interface AutoArchiveConfig {
+  enabled: boolean;
+  rules: AutoArchiveRuleConfig[];
+}
+
+export type SnoozeKind = 'today' | 'tomorrow' | 'this-weekend' | 'next-week' | 'next-month';
+
+export interface SnoozeOptionConfig {
+  id: string;
+  name: string;
+  kind: SnoozeKind;
+  /** Local time of day "HH:MM" (24 hour) in the configured timezone. */
+  time: string;
+  /** For kind "today": wake this many minutes from now when today's time has already passed. */
+  afterMinutes: number;
+}
+
+export interface SnoozeConfig {
+  enabled: boolean;
+  parent: string;
+  options: SnoozeOptionConfig[];
+}
+
+export interface FollowUpRuleConfig {
+  id: string;
+  asks: boolean;
+  match: RuleMatchConfig;
+  reason?: string;
+}
+
+export interface FollowUpsConfig {
+  enabled: boolean;
+  businessDays: number;
+  minConfidence: number;
+  rules: FollowUpRuleConfig[];
+}
+
+export interface BriefingConfig {
+  enabled: boolean;
+  time: string;
+  from: string;
+  to: string;
+  needsReplyLabel: string;
+  deadlineLabel: string;
+  maxItems: number;
+}
+
+export interface WebhookConfig {
+  enabled: boolean;
+  url: string;
+  secretEnv: string;
+  timeoutMs: number;
+}
+
 export interface AppConfig {
   configPath: string;
   jmap: JmapConfig;
@@ -144,6 +249,14 @@ export interface AppConfig {
   worker: WorkerConfig;
   backfill: BackfillConfig;
   corrections: CorrectionsConfig;
+  /** IANA timezone name used for snoozes, follow-up business days and the daily briefing. */
+  timezone: string;
+  priority: PriorityConfig;
+  autoArchive: AutoArchiveConfig;
+  snooze: SnoozeConfig;
+  followUps: FollowUpsConfig;
+  briefing: BriefingConfig;
+  webhook: WebhookConfig;
   /** Derived: every configured label, keyed by label id. */
   labelIndex: LabelIndex;
 }
@@ -176,8 +289,19 @@ export function titleCaseSegment(id: string): string {
 
 const ID_SEGMENT_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ROOT_ID_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-const KEYWORD_PREFIX_RE = /^\$?[A-Za-z0-9][A-Za-z0-9_.-]*\/$/;
+const KEYWORD_PREFIX_RE = /^\$?[A-Za-z0-9][A-Za-z0-9_.:-]*[/:]$/;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function defaultSnoozeOptions(): SnoozeOptionConfig[] {
+  return [
+    { id: 'later-today', name: 'Later Today', kind: 'today', time: '17:00', afterMinutes: 60 },
+    { id: 'tomorrow', name: 'Tomorrow', kind: 'tomorrow', time: '08:00', afterMinutes: 0 },
+    { id: 'this-weekend', name: 'This Weekend', kind: 'this-weekend', time: '09:00', afterMinutes: 0 },
+    { id: 'next-week', name: 'Next Week', kind: 'next-week', time: '08:00', afterMinutes: 0 },
+    { id: 'next-month', name: 'Next Month', kind: 'next-month', time: '08:00', afterMinutes: 0 },
+  ];
+}
 // Mailbox name restrictions: no path separators or control characters, not dot segments.
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
@@ -310,7 +434,7 @@ function parseMatcher(errors: string[], where: string, v: unknown): StringMatche
   return { regex: pattern, flags: flags ?? 'i' };
 }
 
-function parseRuleMatch(errors: string[], where: string, v: unknown): RuleMatchConfig {
+function parseRuleMatch(errors: string[], where: string, v: unknown, allowBody = false): RuleMatchConfig {
   const out: RuleMatchConfig = {};
   if (v === undefined) {
     errors.push(`${where} is required (at least one matcher)`);
@@ -320,13 +444,14 @@ function parseRuleMatch(errors: string[], where: string, v: unknown): RuleMatchC
     errors.push(`${where} must be an object`);
     return out;
   }
+  const fields = allowBody ? (['from', 'to', 'subject', 'listId', 'body'] as const) : (['from', 'to', 'subject', 'listId'] as const);
   for (const key of Object.keys(v)) {
-    if (!['from', 'to', 'subject', 'listId', 'header'].includes(key)) {
-      errors.push(`${where}.${key} is not a supported matcher (supported: from, to, subject, listId, header)`);
+    if (!['from', 'to', 'subject', 'listId', 'header', ...(allowBody ? ['body'] : [])].includes(key)) {
+      errors.push(`${where}.${key} is not a supported matcher (supported: ${fields.join(', ')}, header)`);
     }
   }
   let count = 0;
-  for (const field of ['from', 'to', 'subject', 'listId'] as const) {
+  for (const field of fields) {
     if (v[field] !== undefined) {
       const m = parseMatcher(errors, `${where}.${field}`, v[field]);
       if (m !== undefined) out[field] = m;
@@ -377,7 +502,24 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
   const configPath = opts.configPath ?? '<inline>';
   const baseDir = opts.baseDir ?? (opts.configPath ? dirname(opts.configPath) : process.cwd());
 
-  const knownTop = ['jmap', 'ai', 'labels', 'rules', 'apply', 'worker', 'backfill', 'corrections', '$schema'];
+  const knownTop = [
+    'jmap',
+    'ai',
+    'labels',
+    'rules',
+    'apply',
+    'worker',
+    'backfill',
+    'corrections',
+    'timezone',
+    'priority',
+    'autoArchive',
+    'snooze',
+    'followUps',
+    'briefing',
+    'webhook',
+    '$schema',
+  ];
   for (const k of Object.keys(raw)) {
     if (!knownTop.includes(k)) warnings.push(`unknown top-level key "${k}" ignored`);
   }
@@ -597,53 +739,129 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
 
       let fake: AiConfig['fake'] = null;
       if (provider === 'fake') {
-        fake = { rules: [] };
+        fake = { rules: [], priorityRules: [], followUpRules: [], briefing: 'Daily summary.' };
         if (a.fake !== undefined) {
           if (!isObj(a.fake)) {
             errors.push('ai.fake must be an object');
-          } else if (a.fake.rules !== undefined) {
-            if (!Array.isArray(a.fake.rules)) {
-              errors.push('ai.fake.rules must be an array');
-            } else {
-              a.fake.rules.forEach((r, i) => {
-                const w = `ai.fake.rules[${i}]`;
-                if (!isObj(r)) {
-                  errors.push(`${w} must be an object`);
-                  return;
-                }
-                const when: { from?: string; subject?: string; body?: string } = {};
-                if (r.when !== undefined) {
-                  if (!isObj(r.when)) {
-                    errors.push(`${w}.when must be an object`);
-                  } else {
-                    for (const f of ['from', 'subject', 'body'] as const) {
-                      const s = optString(errors, `${w}.when.${f}`, r.when[f]);
-                      if (s !== undefined) when[f] = s;
+          } else {
+            if (a.fake.briefing !== undefined) {
+              const b = expectString(errors, 'ai.fake.briefing', a.fake.briefing);
+              if (b !== undefined) fake.briefing = b;
+            }
+            if (a.fake.priorityRules !== undefined) {
+              if (!Array.isArray(a.fake.priorityRules)) {
+                errors.push('ai.fake.priorityRules must be an array');
+              } else {
+                a.fake.priorityRules.forEach((r, i) => {
+                  const w = `ai.fake.priorityRules[${i}]`;
+                  if (!isObj(r)) {
+                    errors.push(`${w} must be an object`);
+                    return;
+                  }
+                  const when: { from?: string; subject?: string; body?: string } = {};
+                  if (r.when !== undefined) {
+                    if (!isObj(r.when)) {
+                      errors.push(`${w}.when must be an object`);
+                    } else {
+                      for (const f of ['from', 'subject', 'body'] as const) {
+                        const s = optString(errors, `${w}.when.${f}`, r.when[f]);
+                        if (s !== undefined) when[f] = s;
+                      }
                     }
                   }
-                }
-                if (!Array.isArray(r.labels) || r.labels.length === 0) {
-                  errors.push(`${w}.labels must be a non-empty array`);
-                  return;
-                }
-                const labels: FakeRuleConfig['labels'] = [];
-                r.labels.forEach((l, li) => {
-                  const lw = `${w}.labels[${li}]`;
-                  if (!isObj(l)) {
-                    errors.push(`${lw} must be an object`);
+                  if (r.priority !== 'important' && r.priority !== 'other') {
+                    errors.push(`${w}.priority must be "important" or "other"`);
                     return;
                   }
-                  const label = expectString(errors, `${lw}.label`, l.label);
-                  const confidence = l.confidence;
+                  const confidence = r.confidence;
                   if (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
-                    errors.push(`${lw}.confidence must be a number between 0 and 1`);
+                    errors.push(`${w}.confidence must be a number between 0 and 1`);
                     return;
                   }
-                  const reason = optString(errors, `${lw}.reason`, l.reason);
-                  if (label !== undefined) labels.push({ label, confidence, ...(reason ? { reason } : {}) });
+                  const reason = optString(errors, `${w}.reason`, r.reason);
+                  fake!.priorityRules.push({ ...(Object.keys(when).length > 0 ? { when } : {}), priority: r.priority, confidence, ...(reason ? { reason } : {}) });
                 });
-                fake!.rules.push({ ...(Object.keys(when).length > 0 ? { when } : {}), labels });
-              });
+              }
+            }
+            if (a.fake.followUpRules !== undefined) {
+              if (!Array.isArray(a.fake.followUpRules)) {
+                errors.push('ai.fake.followUpRules must be an array');
+              } else {
+                a.fake.followUpRules.forEach((r, i) => {
+                  const w = `ai.fake.followUpRules[${i}]`;
+                  if (!isObj(r)) {
+                    errors.push(`${w} must be an object`);
+                    return;
+                  }
+                  const when: { from?: string; subject?: string; body?: string } = {};
+                  if (r.when !== undefined) {
+                    if (!isObj(r.when)) {
+                      errors.push(`${w}.when must be an object`);
+                    } else {
+                      for (const f of ['from', 'subject', 'body'] as const) {
+                        const s = optString(errors, `${w}.when.${f}`, r.when[f]);
+                        if (s !== undefined) when[f] = s;
+                      }
+                    }
+                  }
+                  if (typeof r.asks !== 'boolean') {
+                    errors.push(`${w}.asks must be a boolean`);
+                    return;
+                  }
+                  const confidence = r.confidence;
+                  if (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+                    errors.push(`${w}.confidence must be a number between 0 and 1`);
+                    return;
+                  }
+                  const reason = optString(errors, `${w}.reason`, r.reason);
+                  fake!.followUpRules.push({ ...(Object.keys(when).length > 0 ? { when } : {}), asks: r.asks, confidence, ...(reason ? { reason } : {}) });
+                });
+              }
+            }
+            if (a.fake.rules !== undefined) {
+              if (!Array.isArray(a.fake.rules)) {
+                errors.push('ai.fake.rules must be an array');
+              } else {
+                a.fake.rules.forEach((r, i) => {
+                  const w = `ai.fake.rules[${i}]`;
+                  if (!isObj(r)) {
+                    errors.push(`${w} must be an object`);
+                    return;
+                  }
+                  const when: { from?: string; subject?: string; body?: string } = {};
+                  if (r.when !== undefined) {
+                    if (!isObj(r.when)) {
+                      errors.push(`${w}.when must be an object`);
+                    } else {
+                      for (const f of ['from', 'subject', 'body'] as const) {
+                        const s = optString(errors, `${w}.when.${f}`, r.when[f]);
+                        if (s !== undefined) when[f] = s;
+                      }
+                    }
+                  }
+                  if (!Array.isArray(r.labels) || r.labels.length === 0) {
+                    errors.push(`${w}.labels must be a non-empty array`);
+                    return;
+                  }
+                  const labels: FakeRuleConfig['labels'] = [];
+                  r.labels.forEach((l, li) => {
+                    const lw = `${w}.labels[${li}]`;
+                    if (!isObj(l)) {
+                      errors.push(`${lw} must be an object`);
+                      return;
+                    }
+                    const label = expectString(errors, `${lw}.label`, l.label);
+                    const confidence = l.confidence;
+                    if (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+                      errors.push(`${lw}.confidence must be a number between 0 and 1`);
+                      return;
+                    }
+                    const reason = optString(errors, `${lw}.reason`, l.reason);
+                    if (label !== undefined) labels.push({ label, confidence, ...(reason ? { reason } : {}) });
+                  });
+                  fake!.rules.push({ ...(Object.keys(when).length > 0 ? { when } : {}), labels });
+                });
+              }
             }
           }
         }
@@ -682,7 +900,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
 
   // ---- labels ----
   const labelsCfg: AppConfig['labels'] = {
-    keywordPrefix: '$ai/',
+    keywordPrefix: '$label:',
     defaultMinConfidence: 0.7,
     maxLabelsPerEmail: 8,
     categories: [],
@@ -701,7 +919,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
       const p = expectString(errors, 'labels.keywordPrefix', l.keywordPrefix);
       if (p !== undefined) {
         if (!KEYWORD_PREFIX_RE.test(p)) {
-          errors.push('labels.keywordPrefix must look like "$ai/" (letters, digits, $, _, ., - and a trailing slash)');
+          errors.push('labels.keywordPrefix must look like "$label:" or "$ai/" (letters, digits, $, _, ., -, : and a trailing ":" or "/")');
         } else {
           labelsCfg.keywordPrefix = p;
         }
@@ -822,7 +1040,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
   }
 
   // ---- apply ----
-  const apply: ApplyConfig = { mirrorMailboxes: true, mailboxRoot: 'AI' };
+  const apply: ApplyConfig = { mirrorMailboxes: false, mailboxRoot: 'AI' };
   if (raw.apply !== undefined) {
     if (!isObj(raw.apply)) {
       errors.push('apply must be an object');
@@ -831,7 +1049,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
       for (const k of Object.keys(ap)) {
         if (!['mirrorMailboxes', 'mailboxRoot'].includes(k)) warnings.push(`unknown key apply.${k} ignored`);
       }
-      apply.mirrorMailboxes = optBool(errors, 'apply.mirrorMailboxes', ap.mirrorMailboxes, true);
+      apply.mirrorMailboxes = optBool(errors, 'apply.mirrorMailboxes', ap.mirrorMailboxes, false);
       if (ap.mailboxRoot !== undefined) {
         const root = expectString(errors, 'apply.mailboxRoot', ap.mailboxRoot);
         if (root !== undefined) {
@@ -931,13 +1149,332 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     }
   }
 
+  // ---- timezone ----
+  let timezone = 'UTC';
+  if (raw.timezone !== undefined) {
+    const tz = expectString(errors, 'timezone', raw.timezone);
+    if (tz !== undefined) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date(0));
+        timezone = tz;
+      } catch {
+        errors.push('timezone must be a valid IANA timezone name (for example "UTC" or "Europe/London")');
+      }
+    }
+  }
+
+  // ---- priority ----
+  const priority: PriorityConfig = { enabled: false, minConfidence: labelsCfg.defaultMinConfidence, mailbox: false, rules: [] };
+  if (raw.priority !== undefined) {
+    if (!isObj(raw.priority)) {
+      errors.push('priority must be an object');
+    } else {
+      const p = raw.priority;
+      for (const k of Object.keys(p)) {
+        if (!['enabled', 'minConfidence', 'mailbox', 'rules'].includes(k)) warnings.push(`unknown key priority.${k} ignored`);
+      }
+      priority.enabled = optBool(errors, 'priority.enabled', p.enabled, true);
+      priority.minConfidence = optNumber(errors, 'priority.minConfidence', p.minConfidence, labelsCfg.defaultMinConfidence, { min: 0, max: 1 });
+      priority.mailbox = optBool(errors, 'priority.mailbox', p.mailbox, false);
+      if (p.rules !== undefined) {
+        if (!Array.isArray(p.rules)) {
+          errors.push('priority.rules must be an array');
+        } else {
+          const seen = new Set<string>();
+          p.rules.forEach((r, i) => {
+            const w = `priority.rules[${i}]`;
+            if (!isObj(r)) {
+              errors.push(`${w} must be an object`);
+              return;
+            }
+            for (const k of Object.keys(r)) {
+              if (!['id', 'priority', 'match', 'reason'].includes(k)) warnings.push(`unknown key ${w}.${k} ignored`);
+            }
+            const id = expectString(errors, `${w}.id`, r.id);
+            if (id !== undefined) {
+              if (!/^[a-z0-9][a-z0-9_-]*$/.test(id)) errors.push(`${w}.id must be lowercase letters, digits, hyphens or underscores`);
+              if (seen.has(id)) errors.push(`${w}.id "${id}" is duplicated`);
+              seen.add(id);
+            }
+            if (r.priority !== 'important' && r.priority !== 'other') {
+              errors.push(`${w}.priority must be "important" or "other"`);
+            }
+            const match = parseRuleMatch(errors, `${w}.match`, r.match, true);
+            const reason = optString(errors, `${w}.reason`, r.reason);
+            if (id !== undefined && (r.priority === 'important' || r.priority === 'other')) {
+              priority.rules.push({ id, priority: r.priority, match, ...(reason !== undefined ? { reason } : {}) });
+            }
+          });
+        }
+      }
+    }
+  }
+
+  // ---- autoArchive ----
+  const autoArchive: AutoArchiveConfig = { enabled: false, rules: [] };
+  if (raw.autoArchive !== undefined) {
+    if (!isObj(raw.autoArchive)) {
+      errors.push('autoArchive must be an object');
+    } else {
+      const aa = raw.autoArchive;
+      for (const k of Object.keys(aa)) {
+        if (!['enabled', 'rules'].includes(k)) warnings.push(`unknown key autoArchive.${k} ignored`);
+      }
+      autoArchive.enabled = optBool(errors, 'autoArchive.enabled', aa.enabled, true);
+      if (!Array.isArray(aa.rules)) {
+        errors.push('autoArchive.rules must be an array');
+      } else {
+        const seen = new Set<string>();
+        aa.rules.forEach((r, i) => {
+          const w = `autoArchive.rules[${i}]`;
+          if (!isObj(r)) {
+            errors.push(`${w} must be an object`);
+            return;
+          }
+          for (const k of Object.keys(r)) {
+            if (!['id', 'approved', 'labels', 'rules', 'note'].includes(k)) warnings.push(`unknown key ${w}.${k} ignored`);
+          }
+          const id = expectString(errors, `${w}.id`, r.id);
+          if (id !== undefined) {
+            if (!/^[a-z0-9][a-z0-9_-]*$/.test(id)) errors.push(`${w}.id must be lowercase letters, digits, hyphens or underscores`);
+            if (seen.has(id)) errors.push(`${w}.id "${id}" is duplicated`);
+            seen.add(id);
+          }
+          const approved = optBool(errors, `${w}.approved`, r.approved, false);
+          const labelList: string[] = [];
+          if (r.labels !== undefined) {
+            if (!Array.isArray(r.labels)) errors.push(`${w}.labels must be an array of label ids`);
+            else
+              r.labels.forEach((lab, li) => {
+                const s = expectString(errors, `${w}.labels[${li}]`, lab);
+                if (s !== undefined) labelList.push(s);
+              });
+          }
+          const ruleList: string[] = [];
+          if (r.rules !== undefined) {
+            if (!Array.isArray(r.rules)) errors.push(`${w}.rules must be an array of rule ids`);
+            else
+              r.rules.forEach((rid, ri) => {
+                const s = expectString(errors, `${w}.rules[${ri}]`, rid);
+                if (s !== undefined) ruleList.push(s);
+              });
+          }
+          if (labelList.length === 0 && ruleList.length === 0) {
+            errors.push(`${w} must name at least one label or rule`);
+          }
+          const note = optString(errors, `${w}.note`, r.note);
+          if (id !== undefined) {
+            autoArchive.rules.push({ id, approved, labels: labelList, rules: ruleList, ...(note !== undefined ? { note } : {}) });
+          }
+        });
+      }
+    }
+  }
+
+  // ---- snooze ----
+  const snooze: SnoozeConfig = { enabled: false, parent: 'Snoozed', options: [] };
+  if (raw.snooze !== undefined) {
+    if (!isObj(raw.snooze)) {
+      errors.push('snooze must be an object');
+    } else {
+      const s = raw.snooze;
+      for (const k of Object.keys(s)) {
+        if (!['enabled', 'parent', 'options'].includes(k)) warnings.push(`unknown key snooze.${k} ignored`);
+      }
+      snooze.enabled = optBool(errors, 'snooze.enabled', s.enabled, true);
+      if (s.parent !== undefined) {
+        const parent = expectString(errors, 'snooze.parent', s.parent);
+        if (parent !== undefined) {
+          if (parent === '.' || parent === '..' || parent.includes('/') || parent.includes('\\') || CONTROL_CHARS_RE.test(parent) || parent !== parent.trim()) {
+            errors.push('snooze.parent must be a single mailbox name without slashes');
+          } else {
+            snooze.parent = parent;
+          }
+        }
+      }
+      if (s.options === undefined) {
+        snooze.options = defaultSnoozeOptions();
+      } else if (!Array.isArray(s.options)) {
+        errors.push('snooze.options must be an array');
+      } else {
+        const seenIds = new Set<string>();
+        const seenNames = new Set<string>();
+        s.options.forEach((o, i) => {
+          const w = `snooze.options[${i}]`;
+          if (!isObj(o)) {
+            errors.push(`${w} must be an object`);
+            return;
+          }
+          for (const k of Object.keys(o)) {
+            if (!['id', 'name', 'kind', 'time', 'afterMinutes'].includes(k)) warnings.push(`unknown key ${w}.${k} ignored`);
+          }
+          const id = expectString(errors, `${w}.id`, o.id);
+          if (id !== undefined) {
+            if (!/^[a-z0-9][a-z0-9_-]*$/.test(id)) errors.push(`${w}.id must be lowercase letters, digits, hyphens or underscores`);
+            if (seenIds.has(id)) errors.push(`${w}.id "${id}" is duplicated`);
+            seenIds.add(id);
+          }
+          const name = expectString(errors, `${w}.name`, o.name);
+          if (name !== undefined) {
+            if (name.includes('/') || name.includes('\\') || CONTROL_CHARS_RE.test(name) || name !== name.trim()) {
+              errors.push(`${w}.name must be a single mailbox name without slashes`);
+            } else if (seenNames.has(name.toLowerCase())) {
+              errors.push(`${w}.name "${name}" is duplicated`);
+            }
+            seenNames.add(name.toLowerCase());
+          }
+          const kinds: SnoozeKind[] = ['today', 'tomorrow', 'this-weekend', 'next-week', 'next-month'];
+          let kind: SnoozeKind | undefined;
+          if (typeof o.kind === 'string' && (kinds as string[]).includes(o.kind)) kind = o.kind as SnoozeKind;
+          else errors.push(`${w}.kind must be one of ${kinds.join(', ')}`);
+          const time = o.time === undefined ? '08:00' : expectString(errors, `${w}.time`, o.time);
+          if (time !== undefined && !TIME_RE.test(time)) {
+            errors.push(`${w}.time must be "HH:MM" in 24-hour local time`);
+          }
+          const afterMinutes = optNumber(errors, `${w}.afterMinutes`, o.afterMinutes, kind === 'today' ? 60 : 0, { min: 0, max: 100000, integer: true });
+          if (id !== undefined && name !== undefined && kind !== undefined && time !== undefined && TIME_RE.test(time)) {
+            snooze.options.push({ id, name, kind, time, afterMinutes });
+          }
+        });
+      }
+    }
+  }
+
+  // ---- followUps ----
+  const followUps: FollowUpsConfig = { enabled: false, businessDays: 3, minConfidence: labelsCfg.defaultMinConfidence, rules: [] };
+  if (raw.followUps !== undefined) {
+    if (!isObj(raw.followUps)) {
+      errors.push('followUps must be an object');
+    } else {
+      const f = raw.followUps;
+      for (const k of Object.keys(f)) {
+        if (!['enabled', 'businessDays', 'minConfidence', 'rules'].includes(k)) warnings.push(`unknown key followUps.${k} ignored`);
+      }
+      followUps.enabled = optBool(errors, 'followUps.enabled', f.enabled, true);
+      followUps.businessDays = optNumber(errors, 'followUps.businessDays', f.businessDays, 3, { min: 1, max: 60, integer: true });
+      followUps.minConfidence = optNumber(errors, 'followUps.minConfidence', f.minConfidence, labelsCfg.defaultMinConfidence, { min: 0, max: 1 });
+      if (f.rules !== undefined) {
+        if (!Array.isArray(f.rules)) {
+          errors.push('followUps.rules must be an array');
+        } else {
+          const seen = new Set<string>();
+          f.rules.forEach((r, i) => {
+            const w = `followUps.rules[${i}]`;
+            if (!isObj(r)) {
+              errors.push(`${w} must be an object`);
+              return;
+            }
+            for (const k of Object.keys(r)) {
+              if (!['id', 'asks', 'match', 'reason'].includes(k)) warnings.push(`unknown key ${w}.${k} ignored`);
+            }
+            const id = expectString(errors, `${w}.id`, r.id);
+            if (id !== undefined) {
+              if (!/^[a-z0-9][a-z0-9_-]*$/.test(id)) errors.push(`${w}.id must be lowercase letters, digits, hyphens or underscores`);
+              if (seen.has(id)) errors.push(`${w}.id "${id}" is duplicated`);
+              seen.add(id);
+            }
+            if (typeof r.asks !== 'boolean') errors.push(`${w}.asks must be a boolean`);
+            const match = parseRuleMatch(errors, `${w}.match`, r.match, true);
+            const reason = optString(errors, `${w}.reason`, r.reason);
+            if (id !== undefined && typeof r.asks === 'boolean') {
+              followUps.rules.push({ id, asks: r.asks, match, ...(reason !== undefined ? { reason } : {}) });
+            }
+          });
+        }
+      }
+    }
+  }
+
+  // ---- briefing ----
+  const briefing: BriefingConfig = {
+    enabled: false,
+    time: '08:00',
+    from: '',
+    to: '',
+    needsReplyLabel: 'needs-reply',
+    deadlineLabel: 'deadline',
+    maxItems: 10,
+  };
+  if (raw.briefing !== undefined) {
+    if (!isObj(raw.briefing)) {
+      errors.push('briefing must be an object');
+    } else {
+      const b = raw.briefing;
+      for (const k of Object.keys(b)) {
+        if (!['enabled', 'time', 'from', 'to', 'needsReplyLabel', 'deadlineLabel', 'maxItems'].includes(k)) {
+          warnings.push(`unknown key briefing.${k} ignored`);
+        }
+      }
+      briefing.enabled = optBool(errors, 'briefing.enabled', b.enabled, true);
+      if (b.time !== undefined) {
+        const t = expectString(errors, 'briefing.time', b.time);
+        if (t !== undefined) {
+          if (!TIME_RE.test(t)) errors.push('briefing.time must be "HH:MM" in 24-hour local time');
+          else briefing.time = t;
+        }
+      }
+      const parseAddress = (where: string, v: unknown): string => {
+        const s = expectString(errors, where, v);
+        if (s === undefined) return '';
+        if (!/^[^\s@<>]+@[^\s@<>]+$/.test(s)) {
+          errors.push(`${where} must be an email address`);
+          return '';
+        }
+        return s;
+      };
+      if (briefing.enabled || b.from !== undefined) briefing.from = parseAddress('briefing.from', b.from);
+      if (briefing.enabled || b.to !== undefined) briefing.to = parseAddress('briefing.to', b.to);
+      briefing.needsReplyLabel = optString(errors, 'briefing.needsReplyLabel', b.needsReplyLabel) ?? 'needs-reply';
+      briefing.deadlineLabel = optString(errors, 'briefing.deadlineLabel', b.deadlineLabel) ?? 'deadline';
+      briefing.maxItems = optNumber(errors, 'briefing.maxItems', b.maxItems, 10, { min: 1, max: 50, integer: true });
+    }
+  }
+
+  // ---- webhook ----
+  const webhook: WebhookConfig = { enabled: false, url: '', secretEnv: 'UNBURDENED_WEBHOOK_SECRET', timeoutMs: 5000 };
+  if (raw.webhook !== undefined) {
+    if (!isObj(raw.webhook)) {
+      errors.push('webhook must be an object');
+    } else {
+      const wh = raw.webhook;
+      for (const k of Object.keys(wh)) {
+        if (!['enabled', 'url', 'secretEnv', 'timeoutMs'].includes(k)) warnings.push(`unknown key webhook.${k} ignored`);
+      }
+      webhook.enabled = optBool(errors, 'webhook.enabled', wh.enabled, false);
+      if (webhook.enabled || wh.url !== undefined) {
+        const u = expectString(errors, 'webhook.url', wh.url);
+        if (u !== undefined) {
+          try {
+            const parsed = new URL(u);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') errors.push('webhook.url must use http or https');
+            else if (parsed.username || parsed.password) errors.push('webhook.url must not contain credentials; use webhook.secretEnv instead');
+            else webhook.url = u;
+          } catch {
+            errors.push('webhook.url must be a valid URL');
+          }
+        }
+      }
+      webhook.secretEnv = optEnvName(errors, 'webhook.secretEnv', wh.secretEnv, 'UNBURDENED_WEBHOOK_SECRET') ?? 'UNBURDENED_WEBHOOK_SECRET';
+      webhook.timeoutMs = optNumber(errors, 'webhook.timeoutMs', wh.timeoutMs, 5000, { min: 50 });
+    }
+  }
+
   // Cross-section checks: rule labels must exist (only when labels parsed cleanly).
   const labelIndex = buildLabelIndex(labelsCfg, apply.mailboxRoot, errors);
+  const ruleIds = new Set(rules.map((r) => r.id));
   for (const rule of rules) {
     for (const lab of rule.labels) {
       if (!labelIndex.defs.has(lab)) {
         errors.push(`rules["${rule.id}"].labels references unknown label "${lab}"`);
       }
+    }
+  }
+  for (const ar of autoArchive.rules) {
+    for (const lab of ar.labels) {
+      if (!labelIndex.defs.has(lab)) errors.push(`autoArchive.rules["${ar.id}"].labels references unknown label "${lab}"`);
+    }
+    for (const rid of ar.rules) {
+      if (!ruleIds.has(rid)) errors.push(`autoArchive.rules["${ar.id}"].rules references unknown rule "${rid}"`);
     }
   }
 
@@ -951,6 +1488,13 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     worker,
     backfill,
     corrections,
+    timezone,
+    priority,
+    autoArchive,
+    snooze,
+    followUps,
+    briefing,
+    webhook,
     labelIndex,
   };
   if (errors.length > 0) throw new ConfigError(errors);
@@ -1081,6 +1625,9 @@ export function requiredEnvVars(config: AppConfig): { name: string; purpose: str
   const fake = config.ai.provider === 'fake';
   if (config.ai.apiKeyEnv !== null) {
     vars.push({ name: config.ai.apiKeyEnv, purpose: fake ? 'AI API key (not used by the fake provider)' : 'AI API key', required: !fake });
+  }
+  if (config.webhook.enabled) {
+    vars.push({ name: config.webhook.secretEnv, purpose: 'Webhook HMAC signing secret', required: true });
   }
   return vars;
 }
