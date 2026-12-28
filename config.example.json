@@ -82,7 +82,8 @@
       { "id": "needs-reply", "name": "Needs Reply", "description": "The reader is expected to reply." },
       { "id": "waiting", "name": "Waiting", "description": "The reader is waiting on someone else to respond or act." },
       { "id": "deadline", "name": "Deadline", "description": "Contains a due date or deadline.", "minConfidence": 0.75 },
-      { "id": "fyi", "name": "FYI", "description": "Informational only; no action needed." }
+      { "id": "fyi", "name": "FYI", "description": "Informational only; no action needed." },
+      { "id": "github", "description": "Anything from GitHub: notifications, PR reviews, CI" }
     ]
   },
   "rules": [
@@ -108,6 +109,7 @@
     "mailboxRoot": "AI"
   },
   "worker": {
+    "enabled": false,
     "dbPath": "unburdened.db",
     "maxAttempts": 3,
     "retryBaseMs": 1000,
@@ -196,5 +198,29 @@
     "url": "https://hooks.example.org/unburdened",
     "secretEnv": "UNBURDENED_WEBHOOK_SECRET",
     "timeoutMs": 5000
+  },
+  "filing": {
+    "enabled": false,
+    "rules": [
+      { "id": "github", "approved": true, "folder": "GitHub", "action": "move", "labels": ["github"] },
+      { "id": "newsletters", "approved": true, "folder": "Reading/Newsletters", "action": "move", "labels": ["newsletters"] },
+      { "id": "receipts-split", "approved": false, "folder": "Split/Receipts", "action": "copy", "labels": ["finance/receipts"], "note": "Not approved yet: only logs what it would file" }
+    ]
+  },
+  "summaries": {
+    "enabled": false,
+    "maxChars": 140
+  },
+  "reminders": {
+    "enabled": false,
+    "label": "needs-reply",
+    "hours": 48
+  },
+  "autoDrafts": {
+    "enabled": false,
+    "label": "needs-reply",
+    "from": "owner@example.com",
+    "senders": [],
+    "labels": []
   }
 }

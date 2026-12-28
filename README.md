@@ -96,7 +96,9 @@ node src/cli.ts serve --config unburdened.config.json
 ```
 
 This one command starts the agent, its HTTP API on `http://127.0.0.1:8787` and its MCP server on
-`http://127.0.0.1:8788/mcp`. Both only listen on this machine and need the token. Ask something:
+`http://127.0.0.1:8788/mcp`. Both only listen on this machine and need the token. With
+`"worker": { "enabled": true }` in the config it also runs the background worker (labels, filing,
+reminders and the rest) in the same process. Ask something:
 
 ```sh
 curl -s http://127.0.0.1:8787/v1/ask \
@@ -152,8 +154,64 @@ The inbox autopilot adds priority, auto-archive, snooze through ordinary mail fo
 reminders, a daily briefing email and an optional signed notification webhook, all driven by one
 durable SQLite scheduler. It still only uses standard mail data (mailboxes and keywords) plus
 ordinary emails, so every feature is visible in any mail client. The engine never deletes email
-and never sends email over SMTP; the briefing is created directly in the Inbox through the
-`MailStore` interface.
+(except that undoing an automatic reply draft removes that draft) and never sends email; the
+briefing is created directly in the Inbox through the `MailStore` interface.
+
+## Automatic inbox (like Superhuman)
+
+These features run in the background worker. Each one is off until its section is in the config
+(or `enabled` is true), each change is its own run in the audit log, and `undo <run-id>` reverses it.
+Nothing here deletes mail or sends mail.
+
+- **Filing into folders.** A rule names a folder (created if missing) and the labels or rule ids
+  that trigger it. `move` puts the email in the folder and takes it out of Inbox; `copy` puts it in
+  the folder and leaves it in Inbox, so the folder works as a split view of the Inbox. Important mail
+  is never moved, an email you take back out of a filing is not filed again, and a rule with
+  `approved: false` only logs what it would do.
+- **Labels from a sentence.** A label can be just an id and a description, e.g.
+  `{ "id": "github", "description": "Anything from GitHub: notifications, PR reviews, CI" }`. The
+  model reads the description, and the label can trigger filing like any other.
+- **Summaries.** One plain line (up to `maxChars`, default 140) per new incoming email, written by
+  the model and stored in the local database only, with links and markup removed. `explain` and the
+  daily briefing show it.
+- **Reply reminders.** Incoming mail with the needs-reply label that gets no reply from you within
+  `hours` (default 48) comes back to Inbox with `$label:reminder` and the flag. Your reply in the
+  thread cancels it; removing `$label:reminder` turns reminders off for that thread.
+- **Reply drafts.** For incoming mail with the needs-reply label, the model writes a short reply that
+  is saved in Drafts, threaded with the original, addressed only to the sender. It is never sent:
+  you edit and send it yourself. Mailing lists, newsletters, no-reply and automated senders, threads
+  you already answered and threads that already have a draft are skipped. `senders` and `labels`
+  limit drafts further. Undo removes the draft, the only thing the worker ever deletes, and only
+  while the draft is unchanged.
+
+Example: GitHub mail into a GitHub folder, newsletters into Reading/Newsletters, receipts (labelled
+`finance/receipts`, so they carry the `$label:finance/receipts` tag) also shown in a Split/Receipts
+folder, plus summaries, reminders and drafts, all run by `serve`:
+
+```json
+{
+  "worker": { "enabled": true, "dbPath": "unburdened.db" },
+  "labels": {
+    "crossCutting": [
+      { "id": "needs-reply", "name": "Needs Reply", "description": "The reader is expected to reply." },
+      { "id": "github", "description": "Anything from GitHub: notifications, PR reviews, CI" }
+    ]
+  },
+  "filing": {
+    "rules": [
+      { "id": "github", "approved": true, "folder": "GitHub", "action": "move", "labels": ["github"] },
+      { "id": "newsletters", "approved": true, "folder": "Reading/Newsletters", "action": "move", "labels": ["newsletters"] },
+      { "id": "receipts-split", "approved": true, "folder": "Split/Receipts", "action": "copy", "labels": ["finance/receipts"] }
+    ]
+  },
+  "summaries": { "maxChars": 140 },
+  "reminders": { "label": "needs-reply", "hours": 48 },
+  "autoDrafts": { "label": "needs-reply", "from": "you@example.com" }
+}
+```
+
+(Only the parts that matter here; the rest of the labels and the other sections are as in
+`config.example.json`.)
 
 ## How it works
 
@@ -299,7 +357,7 @@ Top-level sections:
 | `labels` | `keywordPrefix` (default `"$label:"`; `"$ai/"` also works), `defaultMinConfidence`, `maxLabelsPerEmail`, hierarchical `categories` (`id`, `name`, `description`, optional `minConfidence`, `children`) and cross-cutting `crossCutting` labels. A child's label id is `parent/child`, e.g. `career/interviews`. Engine keywords use the prefix: labels are `$label:<id>`, priority is `$label:priority/important`, a snooze that has come back is `$label:snoozed`, and a follow-up reminder is `$label:follow-up`. |
 | `rules` | Deterministic label rules: `{ "id", "labels": [...], "match": { "from" | "to" | "subject" | "listId" | "header": { "name", "value" } }, "note" }`. Matchers are a plain string (case-insensitive substring), or `{ "contains": "..." }`, `{ "equals": "..." }` (trimmed, case-insensitive), `{ "regex": "...", "flags": "i" }` (flags default to `i`). `header` may be one object or a list; `match.body` is not allowed in label rules. |
 | `apply` | `mirrorMailboxes` (default false) and `mailboxRoot` (default `"AI"`). |
-| `worker` | `dbPath` (default `unburdened.db`), `maxAttempts` (3), `retryBaseMs` (1000), `retryMaxMs` (60000). |
+| `worker` | `enabled` (default false; when true, `serve` also runs the background worker), `dbPath` (default `unburdened.db`), `maxAttempts` (3), `retryBaseMs` (1000), `retryMaxMs` (60000). |
 | `backfill` | `batchSize` (20), `reportDir` (default `reports`), `sampleSize` (5), `defaultLimit`. |
 | `corrections` | `fewShotLimit` (8), how many recent corrections are passed to the model. |
 | `timezone` | IANA timezone name used for snooze wake times, follow-up business days and the daily briefing (default `"UTC"`, e.g. `"Europe/London"`). |
@@ -310,6 +368,10 @@ Top-level sections:
 | `briefing` | `enabled`, `time` (default `"08:00"` local), `from` and `to` email addresses (required when enabled), `needsReplyLabel` (default `"needs-reply"`), `deadlineLabel` (default `"deadline"`), `maxItems` (default 10). |
 | `bulwark` | Optional. Keeps the agent's tags in the Bulwark webmail tag list: `url` (Bulwark's address), optional `serverUrl` (the JMAP address as Bulwark knows it, default `jmap.baseUrl`), optional `username` (the login exactly as you type it into Bulwark, default the JMAP user; Bulwark keeps settings per spelling, so `Me@example.com` and `me@example.com` are different), `enabled` (default true when present). Needs `jmap` basic auth (the same login signs in to Bulwark) and Bulwark's settings sync (`SETTINGS_SYNC_ENABLED=true`). Only adds tags. See [docs-agent.md](docs-agent.md). |
 | `webhook` | `enabled` (default false), `url` (http/https, no credentials in the URL), `secretEnv` (default `"UNBURDENED_WEBHOOK_SECRET"`), `timeoutMs` (default 5000). |
+| `filing` | `enabled` (default true when the section is present), `rules`: `{ "id", "approved", "folder", "action": "move" \| "copy", "labels": [...], "rules": [...], "note" }`. `folder` is a path like `"Reading/Newsletters"` (created if missing; not Inbox). `move` (default) adds the folder and removes Inbox; `copy` adds the folder and keeps Inbox. Each rule needs at least one label or top-level rule id. Only `approved: true` rules act; others log what they would do. |
+| `summaries` | `enabled` (default true when the section is present), `maxChars` (default 140, 40 to 500). One stored line per new incoming email. |
+| `reminders` | `enabled` (default true when the section is present), `label` (default `briefing.needsReplyLabel`), `hours` (default 48, 1 to 1440). |
+| `autoDrafts` | `enabled` (default true when the section is present), `from` (your address, required), `label` (default `briefing.needsReplyLabel`), optional `senders` (addresses or `"@domain"`) and `labels` allow-lists. Drafts are saved, never sent. |
 | `imap` | Use an IMAP server instead of JMAP (give `imap` or `jmap`, not both). `host`, optional `port`, `security` (`"tls"` default, `"starttls"`, or `"none"` for loopback hosts only), `auth` (`{ "type": "basic", "userEnv": "...", "passEnv": "..." }` or `{ "type": "bearer", "userEnv": "...", "tokenEnv": "..." }`), `indexPath` (default `unburdened-imap.db`), `pollIntervalMs` (60000). The agent API and MCP server need JMAP. See [docs-imap.md](docs-imap.md). |
 | `agent` | The tool-using agent. Model settings (`provider`, `baseUrl`, `model`, `apiKeyEnv`, allow-lists and so on) fall back to `ai`; also `autoApprove` (default `["read-only"]`), `requireApprovalFor`, `undoSendSeconds` (10) and limits. See [docs-agent.md](docs-agent.md). |
 | `api` | Agent HTTP API. `host` (loopback only, default `127.0.0.1`), `port` (8787), `tokenEnv` (default `UNBURDENED_AGENT_TOKEN`), `maxBodyBytes` (65536). |
@@ -344,15 +406,15 @@ Run with `node src/cli.ts <command>` (or `npm run cli -- <command>`). Global opt
 | --- | --- |
 | `sync [--once]` | Run the worker: push events, incremental sync, periodic reconciliation and job draining. `--once` runs a single cycle and exits. |
 | `backfill [--dry-run] [--since <ISO date>] [--limit <n>]` | Classify older mail in batches, newest first. `--dry-run` writes a JSON report under `backfill.reportDir` with counts per label, samples and planned changes, and changes nothing on the server. `--since` only looks at mail received after that time; `--limit` caps the number of emails. |
-| `undo <run-id>` | Remove exactly the keywords and mailbox memberships a backfill/label run added, or restore an auto-archive run (email goes back to Inbox and leaves Archive). Emails changed by the user since (for example one of the added keywords is gone) are skipped. Never deletes mailboxes. Dry runs and undo runs cannot be undone again. |
-| `runs [--limit <n>]` | List recorded runs (sync, backfill, undo, archive, snooze, follow-up) with kind, status and summary. |
-| `explain <email-id>` | Show the local record for one email: mirror, latest decision, accepted and rejected labels with reasons, priority and its `Why:` reason, stored model outputs, audit log, corrections, suppressed labels, snoozes and follow-ups. Makes no network calls. |
+| `undo <run-id>` | Remove exactly the keywords and mailbox memberships a backfill/label run added, or restore an auto-archive run (email goes back to Inbox and leaves Archive). A filing run is undone the same way (back to Inbox, out of the folder), a reminder run loses the keywords and Inbox membership it added, and a reply-draft run removes that draft if it is unchanged. Emails changed by the user since (for example one of the added keywords is gone) are skipped. Never deletes mailboxes. Dry runs and undo runs cannot be undone again. |
+| `runs [--limit <n>]` | List recorded runs (sync, backfill, undo, archive, snooze, follow-up, file, reminder, draft) with kind, status and summary. |
+| `explain <email-id>` | Show the local record for one email: mirror, latest decision, accepted and rejected labels with reasons, priority and its `Why:` reason, stored model outputs, audit log, corrections, suppressed labels, snoozes, follow-ups, the summary, reply reminders and the reply draft. Makes no network calls. |
 | `snoozes [--status <s>] [--limit <n>]` | List snoozed emails with status, option, wake time and folder. Statuses: `pending`, `firing`, `returned`, `cancelled`, `gone`. Local only. |
 | `followups [--status <s>] [--limit <n>]` | List follow-up reminders with status, due time, whether the sent email asks, confidence, recipient and reason. Statuses include `pending`, `notified`, `cancelled-reply`, `cancelled-optout`. Local only. |
 | `briefing --now [--dry-run]` | Build today's daily briefing immediately. `--dry-run` prints the subject and text without creating the email or recording it; without `--dry-run` the briefing email is created in Inbox (or reported as already existing). Requires `--now`. |
 | `archive-rules` | List every auto-archive rule with `[APPROVED]` or `[NOT APPROVED - logs only]` and the emails it would archive, plus emails skipped because they are important, were moved back to Inbox by the user, or are not in Inbox. Local only. |
-| `check-config` | Validate the config file, check the AI allow-lists, report which env vars are set, and summarize whether priority, auto-archive, snooze, follow-ups, briefing and the webhook are enabled. |
-| `serve` | **The one command that starts everything for the agent:** the HTTP API and the MCP server in one process, sharing one approval queue, until Ctrl+C. Prints only the two URLs (API first). JMAP only; the background worker is still `sync`. |
+| `check-config` | Validate the config file, check the AI allow-lists, report which env vars are set, and summarize whether priority, auto-archive, snooze, follow-ups, briefing, the webhook, filing, summaries, reminders, reply drafts and the worker in `serve` are enabled. |
+| `serve` | **The one command that starts everything for the agent:** the HTTP API and the MCP server in one process, sharing one approval queue, until Ctrl+C. Prints only the two URLs (API first). JMAP only. With `worker.enabled` it also runs the background worker in the same process (its log goes to stderr) and stops it on Ctrl+C; otherwise run `sync` for the worker. |
 | `agent-api` | Serve the agent HTTP API until Ctrl+C. Prints only its URL. |
 | `agent-mcp` | Serve the agent MCP server over streamable HTTP until Ctrl+C. Prints only its URL. |
 
@@ -397,6 +459,10 @@ cancelled by a reply), exactly one daily briefing per local date, and webhook pa
 HMAC signatures carrying no email body — asserting at the end that nothing was lost or duplicated.
 `test/worker-autopilot.test.ts`, `test/autopilot-cli.test.ts` and `test/time.test.ts` cover the
 individual modules, CLI commands and time helpers.
+`test/worker-inbox-auto.test.ts` covers filing (move, copy, log-only rules, undo), labels defined
+by a sentence, summaries, reply reminders, reply drafts (including an email that tries to make the
+AI forward or send mail, and a check that no submission call is ever made) and `serve` running the
+worker.
 
 ## Not built yet
 
