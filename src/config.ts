@@ -146,6 +146,8 @@ export interface ApplyConfig {
 }
 
 export interface WorkerConfig {
+  /** `serve` also runs the background worker in the same process. Off by default. */
+  enabled: boolean;
   dbPath: string;
   maxAttempts: number;
   retryBaseMs: number;
@@ -238,6 +240,53 @@ export interface BriefingConfig {
   maxItems: number;
 }
 
+export type FilingAction = 'move' | 'copy';
+
+export interface FilingRuleConfig {
+  id: string;
+  /** Only an approved rule acts; unapproved rules just audit what they would do. */
+  approved: boolean;
+  /** Target folder path, e.g. ["GitHub"] or ["Projects", "GitHub"]; created if missing. */
+  folder: string[];
+  /** move: add the folder and leave Inbox. copy: add the folder and stay in Inbox. */
+  action: FilingAction;
+  labels: string[];
+  /** Top-level rule ids from `rules` whose matches trigger filing. */
+  rules: string[];
+  note?: string;
+}
+
+export interface FilingConfig {
+  enabled: boolean;
+  rules: FilingRuleConfig[];
+}
+
+export interface SummariesConfig {
+  enabled: boolean;
+  /** Longest stored summary, in characters. */
+  maxChars: number;
+}
+
+export interface RemindersConfig {
+  enabled: boolean;
+  /** Label id that marks incoming mail as needing a reply. */
+  label: string;
+  /** Hours without a reply from the owner before the reminder fires. */
+  hours: number;
+}
+
+export interface AutoDraftsConfig {
+  enabled: boolean;
+  /** Label id that marks incoming mail as needing a reply. */
+  label: string;
+  /** From address of the drafts; empty means the JMAP login when it is an email address. */
+  from: string;
+  /** Optional allowlist of sender addresses or "@domain" suffixes; empty allows every sender. */
+  senders: string[];
+  /** Optional allowlist of label ids; when set the email must also carry one of them. */
+  labels: string[];
+}
+
 export interface WebhookConfig {
   enabled: boolean;
   url: string;
@@ -285,6 +334,10 @@ export interface AppConfig {
   snooze: SnoozeConfig;
   followUps: FollowUpsConfig;
   briefing: BriefingConfig;
+  filing: FilingConfig;
+  summaries: SummariesConfig;
+  reminders: RemindersConfig;
+  autoDrafts: AutoDraftsConfig;
   webhook: WebhookConfig;
   bulwark: BulwarkConfig;
   agent: AgentConfig;
@@ -550,6 +603,10 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     'snooze',
     'followUps',
     'briefing',
+    'filing',
+    'summaries',
+    'reminders',
+    'autoDrafts',
     'webhook',
     'bulwark',
     'imap',
@@ -1148,21 +1205,22 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
   }
 
   // ---- worker / backfill / corrections ----
-  let worker: WorkerConfig = { dbPath: resolve(baseDir, 'unburdened.db'), maxAttempts: 3, retryBaseMs: 1000, retryMaxMs: 60000 };
+  let worker: WorkerConfig = { enabled: false, dbPath: resolve(baseDir, 'unburdened.db'), maxAttempts: 3, retryBaseMs: 1000, retryMaxMs: 60000 };
   if (raw.worker !== undefined) {
     if (!isObj(raw.worker)) {
       errors.push('worker must be an object');
     } else {
       const wk = raw.worker;
       for (const k of Object.keys(wk)) {
-        if (!['dbPath', 'maxAttempts', 'retryBaseMs', 'retryMaxMs'].includes(k)) warnings.push(`unknown key worker.${k} ignored`);
+        if (!['enabled', 'dbPath', 'maxAttempts', 'retryBaseMs', 'retryMaxMs'].includes(k)) warnings.push(`unknown key worker.${k} ignored`);
       }
+      const enabled = optBool(errors, 'worker.enabled', wk.enabled, false);
       const dbPath = optString(errors, 'worker.dbPath', wk.dbPath) ?? 'unburdened.db';
       const maxAttempts = optNumber(errors, 'worker.maxAttempts', wk.maxAttempts, 3, { min: 1, max: 100, integer: true });
       const retryBaseMs = optNumber(errors, 'worker.retryBaseMs', wk.retryBaseMs, 1000, { min: 1 });
       const retryMaxMs = optNumber(errors, 'worker.retryMaxMs', wk.retryMaxMs, 60000, { min: 1 });
       if (retryMaxMs < retryBaseMs) errors.push('worker.retryMaxMs must be >= worker.retryBaseMs');
-      worker = { dbPath: resolvePath(baseDir, dbPath), maxAttempts, retryBaseMs, retryMaxMs };
+      worker = { enabled, dbPath: resolvePath(baseDir, dbPath), maxAttempts, retryBaseMs, retryMaxMs };
     }
   }
   let backfill: BackfillConfig = { defaultLimit: null, batchSize: 20, reportDir: resolve(baseDir, 'reports'), sampleSize: 5 };
@@ -1505,6 +1563,150 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     }
   }
 
+  // ---- filing ----
+  const filing: FilingConfig = { enabled: false, rules: [] };
+  if (raw.filing !== undefined) {
+    if (!isObj(raw.filing)) {
+      errors.push('filing must be an object');
+    } else {
+      const fl = raw.filing;
+      for (const k of Object.keys(fl)) {
+        if (!['enabled', 'rules'].includes(k)) warnings.push(`unknown key filing.${k} ignored`);
+      }
+      filing.enabled = optBool(errors, 'filing.enabled', fl.enabled, true);
+      if (!Array.isArray(fl.rules)) {
+        errors.push('filing.rules must be an array');
+      } else {
+        const seen = new Set<string>();
+        fl.rules.forEach((r, i) => {
+          const w = `filing.rules[${i}]`;
+          if (!isObj(r)) {
+            errors.push(`${w} must be an object`);
+            return;
+          }
+          for (const k of Object.keys(r)) {
+            if (!['id', 'approved', 'folder', 'action', 'labels', 'rules', 'note'].includes(k)) warnings.push(`unknown key ${w}.${k} ignored`);
+          }
+          const id = expectString(errors, `${w}.id`, r.id);
+          if (id !== undefined) {
+            if (!/^[a-z0-9][a-z0-9_-]*$/.test(id)) errors.push(`${w}.id must be lowercase letters, digits, hyphens or underscores`);
+            if (seen.has(id)) errors.push(`${w}.id "${id}" is duplicated`);
+            seen.add(id);
+          }
+          const approved = optBool(errors, `${w}.approved`, r.approved, false);
+          let folder: string[] | undefined;
+          const folderText = expectString(errors, `${w}.folder`, r.folder);
+          if (folderText !== undefined) {
+            const parts = folderText.split('/');
+            const bad = parts.some((p) => p.length === 0 || p === '.' || p === '..' || p.includes('\\') || CONTROL_CHARS_RE.test(p) || p !== p.trim());
+            if (bad) errors.push(`${w}.folder must be a folder path like "GitHub" or "Projects/GitHub"`);
+            else if (parts.length === 1 && parts[0].toLowerCase() === 'inbox') errors.push(`${w}.folder cannot be the Inbox`);
+            else folder = parts;
+          }
+          let action: FilingAction = 'move';
+          if (r.action !== undefined) {
+            if (r.action === 'move' || r.action === 'copy') action = r.action;
+            else errors.push(`${w}.action must be "move" or "copy"`);
+          }
+          const labelList: string[] = [];
+          if (r.labels !== undefined) {
+            if (!Array.isArray(r.labels)) errors.push(`${w}.labels must be an array of label ids`);
+            else
+              r.labels.forEach((lab, li) => {
+                const s = expectString(errors, `${w}.labels[${li}]`, lab);
+                if (s !== undefined) labelList.push(s);
+              });
+          }
+          const ruleList: string[] = [];
+          if (r.rules !== undefined) {
+            if (!Array.isArray(r.rules)) errors.push(`${w}.rules must be an array of rule ids`);
+            else
+              r.rules.forEach((rid, ri) => {
+                const s = expectString(errors, `${w}.rules[${ri}]`, rid);
+                if (s !== undefined) ruleList.push(s);
+              });
+          }
+          if (labelList.length === 0 && ruleList.length === 0) errors.push(`${w} must name at least one label or rule`);
+          const note = optString(errors, `${w}.note`, r.note);
+          if (id !== undefined && folder !== undefined) {
+            filing.rules.push({ id, approved, folder, action, labels: labelList, rules: ruleList, ...(note !== undefined ? { note } : {}) });
+          }
+        });
+      }
+    }
+  }
+
+  // ---- summaries ----
+  const summaries: SummariesConfig = { enabled: false, maxChars: 140 };
+  if (raw.summaries !== undefined) {
+    if (!isObj(raw.summaries)) {
+      errors.push('summaries must be an object');
+    } else {
+      const sm = raw.summaries;
+      for (const k of Object.keys(sm)) {
+        if (!['enabled', 'maxChars'].includes(k)) warnings.push(`unknown key summaries.${k} ignored`);
+      }
+      summaries.enabled = optBool(errors, 'summaries.enabled', sm.enabled, true);
+      summaries.maxChars = optNumber(errors, 'summaries.maxChars', sm.maxChars, 140, { min: 40, max: 500, integer: true });
+    }
+  }
+
+  // ---- reminders ----
+  const reminders: RemindersConfig = { enabled: false, label: briefing.needsReplyLabel, hours: 48 };
+  if (raw.reminders !== undefined) {
+    if (!isObj(raw.reminders)) {
+      errors.push('reminders must be an object');
+    } else {
+      const rm = raw.reminders;
+      for (const k of Object.keys(rm)) {
+        if (!['enabled', 'label', 'hours'].includes(k)) warnings.push(`unknown key reminders.${k} ignored`);
+      }
+      reminders.enabled = optBool(errors, 'reminders.enabled', rm.enabled, true);
+      reminders.label = optString(errors, 'reminders.label', rm.label) ?? briefing.needsReplyLabel;
+      reminders.hours = optNumber(errors, 'reminders.hours', rm.hours, 48, { min: 1, max: 24 * 60 });
+    }
+  }
+
+  // ---- autoDrafts ----
+  const autoDrafts: AutoDraftsConfig = { enabled: false, label: briefing.needsReplyLabel, from: '', senders: [], labels: [] };
+  if (raw.autoDrafts !== undefined) {
+    if (!isObj(raw.autoDrafts)) {
+      errors.push('autoDrafts must be an object');
+    } else {
+      const ad = raw.autoDrafts;
+      for (const k of Object.keys(ad)) {
+        if (!['enabled', 'label', 'from', 'senders', 'labels'].includes(k)) warnings.push(`unknown key autoDrafts.${k} ignored`);
+      }
+      autoDrafts.enabled = optBool(errors, 'autoDrafts.enabled', ad.enabled, true);
+      autoDrafts.label = optString(errors, 'autoDrafts.label', ad.label) ?? briefing.needsReplyLabel;
+      if (ad.from !== undefined) {
+        const from = expectString(errors, 'autoDrafts.from', ad.from);
+        if (from !== undefined) {
+          if (!/^[^\s@<>]+@[^\s@<>]+$/.test(from)) errors.push('autoDrafts.from must be an email address');
+          else autoDrafts.from = from;
+        }
+      }
+      const stringList = (where: string, v: unknown): string[] => {
+        if (v === undefined) return [];
+        if (!Array.isArray(v)) {
+          errors.push(`${where} must be an array of strings`);
+          return [];
+        }
+        const out: string[] = [];
+        v.forEach((item, i) => {
+          const s = expectString(errors, `${where}[${i}]`, item);
+          if (s !== undefined) out.push(s.trim().toLowerCase());
+        });
+        return out;
+      };
+      autoDrafts.senders = stringList('autoDrafts.senders', ad.senders);
+      for (const s of autoDrafts.senders) {
+        if (!/^(?:[^\s@<>]+)?@[^\s@<>]+$/.test(s)) errors.push(`autoDrafts.senders entry "${s}" must be an address or "@domain"`);
+      }
+      autoDrafts.labels = stringList('autoDrafts.labels', ad.labels);
+    }
+  }
+
   // Cross-section checks: rule labels must exist (only when labels parsed cleanly).
   const labelIndex = buildLabelIndex(labelsCfg, apply.mailboxRoot, errors);
   const ruleIds = new Set(rules.map((r) => r.id));
@@ -1522,6 +1724,26 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     for (const rid of ar.rules) {
       if (!ruleIds.has(rid)) errors.push(`autoArchive.rules["${ar.id}"].rules references unknown rule "${rid}"`);
     }
+  }
+  for (const fr of filing.rules) {
+    for (const lab of fr.labels) {
+      if (!labelIndex.defs.has(lab)) errors.push(`filing.rules["${fr.id}"].labels references unknown label "${lab}"`);
+    }
+    for (const rid of fr.rules) {
+      if (!ruleIds.has(rid)) errors.push(`filing.rules["${fr.id}"].rules references unknown rule "${rid}"`);
+    }
+  }
+  if (reminders.enabled && !labelIndex.defs.has(reminders.label)) {
+    errors.push(`reminders.label "${reminders.label}" is not a configured label`);
+  }
+  if (autoDrafts.enabled && !labelIndex.defs.has(autoDrafts.label)) {
+    errors.push(`autoDrafts.label "${autoDrafts.label}" is not a configured label`);
+  }
+  if (autoDrafts.enabled && !autoDrafts.from) {
+    errors.push('autoDrafts.from is required: the address the reply drafts are written from');
+  }
+  for (const lab of autoDrafts.labels) {
+    if (!labelIndex.defs.has(lab)) errors.push(`autoDrafts.labels references unknown label "${lab}"`);
   }
 
   // ---- bulwark ----
@@ -1592,6 +1814,10 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     snooze,
     followUps,
     briefing,
+    filing,
+    summaries,
+    reminders,
+    autoDrafts,
     webhook,
     bulwark,
     agent,

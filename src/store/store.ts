@@ -8,8 +8,20 @@ import { dirname } from 'node:path';
 
 export type JobStatus = 'queued' | 'running' | 'done' | 'dead' | 'superseded';
 export type ChangeStatus = 'pending' | 'applied' | 'skipped' | 'failed' | 'conflict' | 'undone';
-export type ChangeOp = 'label' | 'undo' | 'archive' | 'archive-undo' | 'snooze' | 'followup';
-export type RunKind = 'backfill' | 'sync' | 'undo' | 'archive' | 'snooze' | 'followup' | 'briefing' | 'webhook';
+export type ChangeOp =
+  | 'label'
+  | 'undo'
+  | 'archive'
+  | 'archive-undo'
+  | 'snooze'
+  | 'followup'
+  | 'file'
+  | 'file-undo'
+  | 'reminder'
+  | 'reminder-undo'
+  | 'draft'
+  | 'draft-undo';
+export type RunKind = 'backfill' | 'sync' | 'undo' | 'archive' | 'snooze' | 'followup' | 'briefing' | 'webhook' | 'file' | 'reminder' | 'draft';
 export type RunStatus = 'running' | 'done' | 'completed_with_errors' | 'failed';
 
 export interface RunRow {
@@ -207,6 +219,48 @@ export interface WebhookDeliveryRow {
   updatedAt: number;
 }
 
+export interface SummaryRow {
+  emailId: string;
+  contentHash: string;
+  summary: string;
+  provider: string | null;
+  model: string | null;
+  createdAt: number;
+}
+
+export type ReminderStatus = 'pending' | 'firing' | 'notified' | 'cancelled-reply' | 'cancelled-optout' | 'gone';
+
+export interface ReminderRow {
+  id: number;
+  emailId: string;
+  threadId: string | null;
+  subject: string | null;
+  fromText: string | null;
+  receivedAt: number | null;
+  dueAt: number;
+  status: ReminderStatus;
+  createdAt: number;
+  updatedAt: number;
+  firedAt: number | null;
+}
+
+export type AutoDraftStatus = 'creating' | 'created' | 'failed' | 'undone';
+
+export interface AutoDraftRow {
+  id: number;
+  sourceEmailId: string;
+  threadKey: string;
+  draftEmailId: string | null;
+  messageId: string;
+  toText: string | null;
+  subject: string | null;
+  status: AutoDraftStatus;
+  runId: number | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -333,7 +387,7 @@ CREATE TABLE IF NOT EXISTS mailboxes (
 );
 `;
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 // Schema version 2: inbox autopilot tables (priority, audit events, snoozes, follow-ups,
 // briefings, webhook deliveries) plus thread ids and removed-item tracking on changes.
@@ -431,6 +485,51 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 );
 `;
 
+// Schema version 3: automatic inbox features (one-line summaries, reminders for incoming
+// mail that needs a reply, and reply drafts written by the worker).
+const SCHEMA_V3 = `
+CREATE TABLE IF NOT EXISTS summaries (
+  email_id TEXT PRIMARY KEY,
+  content_hash TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  provider TEXT,
+  model TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS summaries_created ON summaries (created_at);
+
+CREATE TABLE IF NOT EXISTS reminders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email_id TEXT NOT NULL UNIQUE,
+  thread_id TEXT,
+  subject TEXT,
+  from_text TEXT,
+  received_at INTEGER,
+  due_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  fired_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS reminders_due ON reminders (status, due_at);
+CREATE INDEX IF NOT EXISTS reminders_thread ON reminders (thread_id);
+
+CREATE TABLE IF NOT EXISTS auto_drafts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_email_id TEXT NOT NULL UNIQUE,
+  thread_key TEXT NOT NULL UNIQUE,
+  draft_email_id TEXT,
+  message_id TEXT NOT NULL,
+  to_text TEXT,
+  subject TEXT,
+  status TEXT NOT NULL,
+  run_id INTEGER,
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+`;
+
 function parseJson<T>(text: string | null | undefined, fallback: T): T {
   if (text === null || text === undefined) return fallback;
   try {
@@ -490,6 +589,12 @@ export class Store {
     if (version < 2) {
       this.transaction(() => {
         this.db.exec(SCHEMA_V2);
+        this.db.exec('PRAGMA user_version = 2');
+      });
+    }
+    if (version < 3) {
+      this.transaction(() => {
+        this.db.exec(SCHEMA_V3);
         this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       });
     }
@@ -1494,5 +1599,196 @@ export class Store {
 
   listWebhookDeliveries(limit = 200): WebhookDeliveryRow[] {
     return (this.stmt('SELECT * FROM webhook_deliveries ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[]).map((r) => this.mapWebhookDelivery(r));
+  }
+
+  // ---------- summaries ----------
+
+  private mapSummary(r: Record<string, unknown>): SummaryRow {
+    return {
+      emailId: String(r.email_id),
+      contentHash: String(r.content_hash),
+      summary: String(r.summary),
+      provider: (r.provider as string | null) ?? null,
+      model: (r.model as string | null) ?? null,
+      createdAt: Number(r.created_at),
+    };
+  }
+
+  getSummary(emailId: string): SummaryRow | null {
+    const r = this.stmt('SELECT * FROM summaries WHERE email_id = ?').get(emailId) as Record<string, unknown> | undefined;
+    return r ? this.mapSummary(r) : null;
+  }
+
+  saveSummary(input: { emailId: string; contentHash: string; summary: string; provider: string | null; model: string | null; now?: number }): void {
+    this.stmt(
+      `INSERT INTO summaries (email_id, content_hash, summary, provider, model, created_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(email_id) DO UPDATE SET content_hash = excluded.content_hash, summary = excluded.summary,
+         provider = excluded.provider, model = excluded.model, created_at = excluded.created_at`,
+    ).run(input.emailId, input.contentHash, input.summary, input.provider, input.model, input.now ?? Date.now());
+  }
+
+  /** Newest first. `sinceMs` keeps only summaries written at or after that time. */
+  listSummaries(filter: { sinceMs?: number; limit?: number } = {}): SummaryRow[] {
+    const limit = filter.limit ?? 100;
+    return (this.stmt('SELECT * FROM summaries WHERE created_at >= ? ORDER BY created_at DESC, email_id LIMIT ?').all(filter.sinceMs ?? 0, limit) as Record<string, unknown>[]).map((r) =>
+      this.mapSummary(r),
+    );
+  }
+
+  // ---------- reminders (incoming mail that needs a reply) ----------
+
+  private mapReminder(r: Record<string, unknown>): ReminderRow {
+    return {
+      id: Number(r.id),
+      emailId: String(r.email_id),
+      threadId: (r.thread_id as string | null) ?? null,
+      subject: (r.subject as string | null) ?? null,
+      fromText: (r.from_text as string | null) ?? null,
+      receivedAt: r.received_at === null || r.received_at === undefined ? null : Number(r.received_at),
+      dueAt: Number(r.due_at),
+      status: String(r.status) as ReminderStatus,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+      firedAt: r.fired_at === null || r.fired_at === undefined ? null : Number(r.fired_at),
+    };
+  }
+
+  getReminderByEmail(emailId: string): ReminderRow | null {
+    const r = this.stmt('SELECT * FROM reminders WHERE email_id = ?').get(emailId) as Record<string, unknown> | undefined;
+    return r ? this.mapReminder(r) : null;
+  }
+
+  insertReminder(input: { emailId: string; threadId: string | null; subject: string | null; fromText: string | null; receivedAt: number | null; dueAt: number; now?: number }): number {
+    const now = input.now ?? Date.now();
+    const res = this.stmt(
+      `INSERT INTO reminders (email_id, thread_id, subject, from_text, received_at, due_at, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+    ).run(input.emailId, input.threadId, input.subject, input.fromText, input.receivedAt, input.dueAt, now, now);
+    return Number(res.lastInsertRowid);
+  }
+
+  /** Pending reminders in a thread for mail received at or before `sentAt` (null: all). */
+  cancelPendingRemindersForThread(threadId: string, sentAt: number | null, status: ReminderStatus, now: number = Date.now()): number {
+    const res =
+      sentAt === null
+        ? this.stmt("UPDATE reminders SET status = ?, updated_at = ? WHERE thread_id = ? AND status = 'pending'").run(status, now, threadId)
+        : this.stmt("UPDATE reminders SET status = ?, updated_at = ? WHERE thread_id = ? AND status = 'pending' AND (received_at IS NULL OR received_at <= ?)").run(
+            status,
+            now,
+            threadId,
+            sentAt,
+          );
+    return Number(res.changes ?? 0);
+  }
+
+  markReminderStatus(id: number, status: ReminderStatus, now: number = Date.now()): void {
+    this.stmt('UPDATE reminders SET status = ?, updated_at = ? WHERE id = ?').run(status, now, id);
+  }
+
+  markReminderNotified(id: number, now: number): void {
+    this.stmt("UPDATE reminders SET status = 'notified', fired_at = ?, updated_at = ? WHERE id = ?").run(now, now, id);
+  }
+
+  /** True when the owner opted a thread (or email) out of reminders by removing the keyword. */
+  isReminderOptedOut(emailId: string, threadId: string | null): boolean {
+    const byEmail = this.stmt("SELECT 1 AS x FROM reminders WHERE email_id = ? AND status = 'cancelled-optout'").get(emailId) as { x: number } | undefined;
+    if (byEmail) return true;
+    if (threadId === null) return false;
+    const byThread = this.stmt("SELECT 1 AS x FROM reminders WHERE thread_id = ? AND status = 'cancelled-optout'").get(threadId) as { x: number } | undefined;
+    return Boolean(byThread);
+  }
+
+  claimDueReminders(now: number): ReminderRow[] {
+    return this.transaction(() => {
+      const rows = this.stmt("SELECT * FROM reminders WHERE status = 'pending' AND due_at <= ? ORDER BY due_at, id").all(now) as Record<string, unknown>[];
+      for (const r of rows) {
+        this.stmt("UPDATE reminders SET status = 'firing', updated_at = ? WHERE id = ? AND status = 'pending'").run(now, Number(r.id));
+      }
+      return rows.map((r) => this.mapReminder(r));
+    });
+  }
+
+  listFiringReminders(): ReminderRow[] {
+    return (this.stmt("SELECT * FROM reminders WHERE status = 'firing' ORDER BY id").all() as Record<string, unknown>[]).map((r) => this.mapReminder(r));
+  }
+
+  listReminders(filter: { status?: ReminderStatus; emailId?: string; limit?: number } = {}): ReminderRow[] {
+    const limit = filter.limit ?? 200;
+    if (filter.emailId) {
+      return (this.stmt('SELECT * FROM reminders WHERE email_id = ? ORDER BY id DESC LIMIT ?').all(filter.emailId, limit) as Record<string, unknown>[]).map((r) => this.mapReminder(r));
+    }
+    if (filter.status) {
+      return (this.stmt('SELECT * FROM reminders WHERE status = ? ORDER BY id DESC LIMIT ?').all(filter.status, limit) as Record<string, unknown>[]).map((r) => this.mapReminder(r));
+    }
+    return (this.stmt('SELECT * FROM reminders ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[]).map((r) => this.mapReminder(r));
+  }
+
+  nextReminderDue(): number | null {
+    const row = this.stmt("SELECT MIN(due_at) AS t FROM reminders WHERE status = 'pending'").get() as { t: number | null } | undefined;
+    return row && row.t !== null && row.t !== undefined ? Number(row.t) : null;
+  }
+
+  // ---------- auto drafts ----------
+
+  private mapAutoDraft(r: Record<string, unknown>): AutoDraftRow {
+    return {
+      id: Number(r.id),
+      sourceEmailId: String(r.source_email_id),
+      threadKey: String(r.thread_key),
+      draftEmailId: (r.draft_email_id as string | null) ?? null,
+      messageId: String(r.message_id),
+      toText: (r.to_text as string | null) ?? null,
+      subject: (r.subject as string | null) ?? null,
+      status: String(r.status) as AutoDraftStatus,
+      runId: r.run_id === null || r.run_id === undefined ? null : Number(r.run_id),
+      error: (r.error as string | null) ?? null,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
+  }
+
+  getAutoDraftBySource(emailId: string): AutoDraftRow | null {
+    const r = this.stmt('SELECT * FROM auto_drafts WHERE source_email_id = ?').get(emailId) as Record<string, unknown> | undefined;
+    return r ? this.mapAutoDraft(r) : null;
+  }
+
+  getAutoDraftByThread(threadKey: string): AutoDraftRow | null {
+    const r = this.stmt('SELECT * FROM auto_drafts WHERE thread_key = ?').get(threadKey) as Record<string, unknown> | undefined;
+    return r ? this.mapAutoDraft(r) : null;
+  }
+
+  getAutoDraftByDraftEmail(draftEmailId: string): AutoDraftRow | null {
+    const r = this.stmt('SELECT * FROM auto_drafts WHERE draft_email_id = ?').get(draftEmailId) as Record<string, unknown> | undefined;
+    return r ? this.mapAutoDraft(r) : null;
+  }
+
+  /** Claim the one draft slot of a thread. Returns null when the thread already has one. */
+  claimAutoDraft(input: { sourceEmailId: string; threadKey: string; messageId: string; toText: string; subject: string; runId: number; now?: number }): AutoDraftRow | null {
+    const now = input.now ?? Date.now();
+    return this.transaction(() => {
+      if (this.getAutoDraftByThread(input.threadKey) || this.getAutoDraftBySource(input.sourceEmailId)) return null;
+      this.stmt(
+        `INSERT INTO auto_drafts (source_email_id, thread_key, message_id, to_text, subject, status, run_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'creating', ?, ?, ?)`,
+      ).run(input.sourceEmailId, input.threadKey, input.messageId, input.toText, input.subject, input.runId, now, now);
+      return this.getAutoDraftByThread(input.threadKey);
+    });
+  }
+
+  markAutoDraft(id: number, input: { status: AutoDraftStatus; draftEmailId?: string | null; error?: string | null; now?: number }): void {
+    const row = this.stmt('SELECT * FROM auto_drafts WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!row) return;
+    const cur = this.mapAutoDraft(row);
+    this.stmt('UPDATE auto_drafts SET status = ?, draft_email_id = ?, error = ?, updated_at = ? WHERE id = ?').run(
+      input.status,
+      input.draftEmailId !== undefined ? input.draftEmailId : cur.draftEmailId,
+      input.error !== undefined ? (input.error === null ? null : input.error.slice(0, 500)) : cur.error,
+      input.now ?? Date.now(),
+      id,
+    );
+  }
+
+  listAutoDrafts(limit = 200): AutoDraftRow[] {
+    return (this.stmt('SELECT * FROM auto_drafts ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[]).map((r) => this.mapAutoDraft(r));
   }
 }
