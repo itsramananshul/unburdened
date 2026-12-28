@@ -1,0 +1,164 @@
+// Dev only: the dashboard and its Inbox against the in-repo fake JMAP server, with made-up mail.
+// Nothing here talks to a real mail server or AI service, and it reads no real environment
+// variables: the fake mailbox credentials are generated per run and passed in directly.
+// Not part of the Docker image (the Dockerfile copies only src/).
+//
+//   node scripts/dev/inbox-fake.ts [--port 18090]
+//
+// Data lives in .test-env/inbox-dev/ (gitignored) and is recreated on every start.
+// Stop it with Ctrl+C.
+
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import { startDashboard } from '../../src/dashboard/server.ts';
+import { Supervisor } from '../../src/dashboard/supervisor.ts';
+import { AgentFakeJmapServer } from '../../test/helpers/agent-fake-jmap.ts';
+import { agentRawConfig, TEST_JMAP_PASS_ENV, TEST_JMAP_USER_ENV } from '../../test/helpers/agent-fakes.ts';
+
+const ADMIN_PASSWORD = 'dev-inbox-password';
+const HOST = '127.0.0.1';
+
+function portArg(): number {
+  const i = process.argv.indexOf('--port');
+  const p = i >= 0 ? Number(process.argv[i + 1]) : 18090;
+  if (!Number.isInteger(p) || p < 1024 || p > 65535) throw new Error('--port must be 1024..65535');
+  return p;
+}
+
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const dir = join(repo, '.test-env', 'inbox-dev');
+if (!dir.startsWith(join(repo, '.test-env') + sep)) throw new Error('refusing to use a data dir outside .test-env');
+rmSync(dir, { recursive: true, force: true });
+mkdirSync(dir, { recursive: true });
+
+const ago = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+
+function seed(s: AgentFakeJmapServer): void {
+  const receipts = s.addMailbox('Receipts');
+  s.addContact({ name: 'Ann Able', emails: ['ann@example.test'] });
+  s.addContact({ name: 'Bo Baker', emails: ['bo@example.test'] });
+  s.addContact({ name: 'Cy Carter', emails: ['cy@sample.example'] });
+
+  s.addEmail({
+    subject: 'Project kickoff',
+    from: { name: 'Ann Able', email: 'ann@example.test' },
+    to: [s.username],
+    text: 'Hi,\n\nCan we meet Monday at 10 to plan the kickoff?\n\nAnn',
+    messageId: '<kickoff@example.test>',
+    receivedAt: ago(30),
+    keywords: ['$seen', '$label:needs-reply'],
+  });
+  s.addEmail({
+    subject: 'Re: Project kickoff',
+    from: { name: 'Ann Able', email: 'ann@example.test' },
+    to: [s.username],
+    cc: [{ name: 'Bo Baker', email: 'bo@example.test' }],
+    text: 'Following up on this. Bo can join too.\n\nOn Monday, Owner wrote:\n> Monday works for me.\n> See you then.',
+    inReplyTo: ['<kickoff@example.test>'],
+    references: ['<kickoff@example.test>'],
+    receivedAt: ago(2),
+    keywords: ['$label:needs-reply'],
+  });
+  s.addEmail({
+    subject: 'Intro: Cy, meet Owner',
+    from: { name: 'Bo Baker', email: 'bo@example.test' },
+    to: [s.username, { name: 'Cy Carter', email: 'cy@sample.example' }],
+    text: 'Cy, meet Owner. Owner, meet Cy. You two should talk about the fake project.\n\nBo',
+    receivedAt: ago(5),
+  });
+  s.addEmail({
+    subject: 'Weekly digest: 5 made-up stories',
+    from: { name: 'Sample Weekly', email: 'digest@news.example' },
+    to: [s.username],
+    text: 'This week: five stories that never happened.',
+    html:
+      '<h2>Sample Weekly</h2><p>This week: <b>five stories</b> that never happened.</p>' +
+      '<p><img src="https://images.news.example/banner.png" alt="Banner"> A remote image, blocked until you show it.</p>' +
+      '<p><a href="https://news.example/story/1">Read story one</a></p>',
+    headers: { 'List-Unsubscribe': '<mailto:unsubscribe@news.example?subject=unsubscribe>' },
+    receivedAt: ago(8),
+    keywords: ['$label:newsletters'],
+  });
+  s.addEmail({
+    subject: 'Interview slot for the sample role',
+    from: { name: 'Recruiting at Sample Co', email: 'jobs@sample.example' },
+    to: [s.username],
+    text: 'Would Thursday 14:00 work for a first chat?',
+    receivedAt: ago(20),
+    keywords: ['$label:career', '$label:interviews', '$flagged'],
+  });
+  s.addEmail({
+    subject: 'Invoice 42',
+    from: { email: 'billing@vendor.example' },
+    to: [s.username],
+    // In the Inbox and copied to Receipts, like a copy filing rule does; shows in the Receipts tab.
+    mailboxIds: [s.inboxId, receipts],
+    text: 'Your invoice is attached.',
+    attachments: [
+      { name: 'invoice-42.txt', type: 'text/plain', content: 'Invoice 42\nFake service: 10.00 EUR\n' },
+      { name: 'logo.svg', type: 'image/svg+xml', content: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#888"/></svg>' },
+    ],
+    receivedAt: ago(48),
+    keywords: ['$seen'],
+  });
+  s.addEmail({ subject: 'Old receipt', from: { email: 'shop@vendor.example' }, mailboxId: receipts, text: 'Thanks for your fake order.', receivedAt: ago(200), keywords: ['$seen'] });
+  s.addEmail({ subject: 'You won a prize', from: { email: 'winner@spam.example' }, mailboxId: s.junkId, text: 'Not real.', receivedAt: ago(3) });
+  for (let i = 1; i <= 60; i++) {
+    s.addEmail({
+      subject: `Sample notification ${i}`,
+      from: { name: 'Sample Alerts', email: 'alerts@sample.example' },
+      to: [s.username],
+      text: `Made-up notification number ${i}, for scrolling.`,
+      receivedAt: ago(50 + i * 6),
+      keywords: i % 3 === 0 ? [] : ['$seen'],
+    });
+  }
+}
+
+const password = randomBytes(18).toString('base64url');
+const server = new AgentFakeJmapServer({ username: 'owner@example.test', password, mdn: true, maxDelayedSend: 7 * 86_400 });
+await server.start();
+seed(server);
+
+const raw = agentRawConfig(server, dir);
+raw.worker.enabled = false;
+raw.snooze = { enabled: true };
+raw.inbox = {
+  splitTabs: [
+    { id: 'inbox', name: 'Inbox', type: 'other' },
+    { id: 'needs-reply', name: 'Needs Reply', type: 'label', label: 'needs-reply' },
+    { id: 'newsletters', name: 'Newsletters', type: 'label', label: 'newsletters' },
+    { id: 'receipts', name: 'Receipts', type: 'folder', folder: ['Receipts'] },
+  ],
+};
+writeFileSync(join(dir, 'config.json'), JSON.stringify(raw, null, 2), 'utf8');
+
+const log = (line: string) => console.log(line);
+const sup = new Supervisor({
+  configPath: join(dir, 'config.json'),
+  baseEnv: { [TEST_JMAP_USER_ENV]: server.username, [TEST_JMAP_PASS_ENV]: password },
+  secrets: null,
+  log,
+});
+const dash = await startDashboard({ supervisor: sup, adminPassword: ADMIN_PASSWORD, host: HOST, port: portArg(), log });
+await sup.start();
+
+console.log('');
+console.log(`Fake inbox: ${dash.url}/#/inbox`);
+console.log(`Sign in with the dev password: ${ADMIN_PASSWORD}`);
+console.log(`Data: ${dir}`);
+console.log('All mail is made up. Ctrl+C to stop.');
+
+let stopping = false;
+async function stop(): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  await sup.stop().catch(() => undefined);
+  await dash.close().catch(() => undefined);
+  await server.stop().catch(() => undefined);
+  process.exit(0);
+}
+process.on('SIGINT', () => void stop());
+process.on('SIGTERM', () => void stop());
