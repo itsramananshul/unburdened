@@ -15,6 +15,7 @@ import { emailContentHash, formatAddress, metaFromEmail } from '../mail/email.ts
 import type { RunStatus } from '../store/store.ts';
 import { mirrorFromMeta, recoverPendingChanges } from './apply.ts';
 import { chunked, ruleHeaderNames, type WorkerContext } from './context.ts';
+import { previewSuppressions, recordCorrections } from './corrections.ts';
 import { drainJobs, emptyDrain, mergeDrain, type DrainSummary } from './drain.ts';
 
 export interface BackfillOptions {
@@ -210,7 +211,7 @@ export async function runBackfill(ctx: WorkerContext, options: BackfillOptions):
             report.pendingJobs++;
             continue;
           }
-          const suppressed = store.getSuppressions(email.id);
+          const suppressed = previewSuppressions(ctx, metaFromEmail(email));
           const corrections = store.recentCorrections(config.corrections.fewShotLimit);
           const decision = await classifyEmail(email, { config, provider, corrections, suppressedLabels: suppressed });
           if (decision.model.called) {
@@ -318,6 +319,7 @@ export async function runBackfill(ctx: WorkerContext, options: BackfillOptions):
         summary.emailsScanned++;
         const hash = emailContentHash(email);
         const meta = metaFromEmail(email);
+        recordCorrections(ctx, runId, meta, store.getMirror(email.id));
         const existing = store.findJob(email.id, hash);
         if (existing && existing.status === 'done') {
           summary.alreadyClassified++;

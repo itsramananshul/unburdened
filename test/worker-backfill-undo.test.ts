@@ -5,6 +5,7 @@ import { FakeProvider } from '../src/classify/fake.ts';
 import { ProviderError, type ClassifierProvider, type ClassifyRequest } from '../src/classify/provider.ts';
 import type { FakeRuleConfig } from '../src/config.ts';
 import { runBackfill, type DryRunReport } from '../src/worker/backfill.ts';
+import { SyncEngine } from '../src/worker/sync.ts';
 import { undoRun } from '../src/worker/undo.ts';
 import { setupTestEnv } from './helpers/worker-env.ts';
 
@@ -532,4 +533,41 @@ test('undo skips emails the user changed since the run, keeps unrelated edits, a
   assert.deepEqual(ctx.store.getSuppressions(e2), []);
   // Mirror for e5 reflects the restored state.
   assert.deepEqual(sorted(ctx.store.getMirror(e5)!.keywords), ['$starred']);
+});
+
+test('first sync records manual edits made after backfill exactly once', async (t) => {
+  const env = await setupTestEnv({ fakeRules: RULES });
+  t.after(() => env.dispose());
+  const { server, ctx } = env;
+  const id = server.addEmail({ from: 'team@example.test', subject: 'Update', text: 'Newsletter' });
+  await runBackfill(ctx, { dryRun: false });
+  server.setKeywords(id, ['$label:fyi']);
+  const engine = new SyncEngine(ctx);
+  assert.equal((await engine.runCycle()).corrections, 2);
+  assert.equal((await engine.runCycle()).corrections, 0);
+  assert.deepEqual(ctx.store.getSuppressions(id), ['newsletters']);
+  assert.deepEqual(ctx.store.correctionsForEmail(id).map(c => [c.action, c.label]).sort(),
+    [['added', 'fyi'], ['removed', 'newsletters']]);
+});
+
+test('repeat backfill respects unsynced corrections even when content changes', async (t) => {
+  const env = await setupTestEnv({ fakeRules: RULES });
+  t.after(() => env.dispose());
+  const { server, ctx } = env;
+  const engine = new SyncEngine(ctx);
+  await engine.runCycle();
+  const id = server.addEmail({ from: 'team@example.test', subject: 'Update', text: 'Newsletter' });
+  await engine.runCycle();
+  server.setKeywords(id, []);
+  server.replaceEmailContent(id, { text: 'Newsletter revised' });
+  server.resetMutatingCalls();
+  const preview = await runBackfill(ctx, { dryRun: true });
+  assert.equal(preview.report?.wouldChange, 0);
+  assert.deepEqual(ctx.store.correctionsForEmail(id), []);
+  const real = await runBackfill(ctx, { dryRun: false });
+  assert.equal(real.summary.changesApplied, 0);
+  assert.deepEqual(ctx.store.getSuppressions(id), ['newsletters']);
+  assert.equal(server.mutatingCalls, 0);
+  assert.equal((await engine.runCycle()).corrections, 0);
+  assert.equal(ctx.store.correctionsForEmail(id).length, 1);
 });

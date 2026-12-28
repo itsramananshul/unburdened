@@ -13,6 +13,7 @@ import type { EmailMeta } from '../mail/email.ts';
 import { labelIdFromKeyword, type AppConfig, type LabelDef } from '../config.ts';
 import type { AcceptedLabel, ClassificationDecision } from '../classify/classifier.ts';
 import type { ChangeRow, Store } from '../store/store.ts';
+import { recordCorrections } from './corrections.ts';
 import type { WorkerContext } from './context.ts';
 
 export type ObservedMeta = EmailMeta;
@@ -100,6 +101,8 @@ export async function applyDecision(ctx: WorkerContext, input: ApplyInput): Prom
     return emptyResult('stale', { keywords: meta.keywords, mailboxIds: meta.mailboxIds });
   }
 
+  // A user may have edited the labels while the model was running.
+  recordCorrections(ctx, input.runId, meta, store.getMirror(input.emailId));
   const curKw = new Set(meta.keywords);
   const curMb = new Set(meta.mailboxIds);
   const suppressed = new Set(store.getSuppressions(input.emailId));
