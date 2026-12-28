@@ -232,6 +232,8 @@ window.addEventListener('beforeunload', (e) => {
 });
 
 const PAGES = {
+  inbox: { title: 'Inbox', render: pageInbox },
+  'mail-settings': { title: 'Inbox settings', render: pageMailSettings },
   status: { title: 'Status', render: pageStatus },
   connections: { title: 'Connections', render: pageConnections },
   sorting: { title: 'Sorting', render: pageSorting },
@@ -246,6 +248,9 @@ function parseHash() {
   return { name: PAGES[name] ? name : 'status', params: new URLSearchParams(query || '') };
 }
 
+// The page on screen, when it can change its view in place (the inbox) or needs cleaning up.
+let currentPage = null;
+
 async function route(first) {
   if (!first && dirty && window.location.hash !== currentHash) {
     if (!window.confirm('You have unsaved changes. Leave this page and lose them?')) {
@@ -253,6 +258,14 @@ async function route(first) {
       return;
     }
   }
+  const next = parseHash();
+  if (!first && currentPage && currentPage.name === next.name && currentPage.ctl && typeof currentPage.ctl.update === 'function') {
+    currentHash = window.location.hash;
+    currentPage.ctl.update(next.params);
+    return;
+  }
+  if (currentPage && currentPage.ctl && typeof currentPage.ctl.cleanup === 'function') currentPage.ctl.cleanup();
+  currentPage = null;
   dirty = false;
   currentHash = window.location.hash || '#/status';
   if (pageTimer) clearInterval(pageTimer);
@@ -267,13 +280,18 @@ async function route(first) {
   const token = ++renderToken;
   const shell = h('div', { class: 'page' });
   content.replaceChildren(h('div', { class: 'page' }, h('div', { class: 'skeleton block', 'aria-hidden': 'true' }), h('p', { class: 'muted', text: 'Loading…' })));
+  let ctl = null;
   try {
-    await page.render(shell, params);
+    ctl = (await page.render(shell, params)) || null;
   } catch (err) {
     if (err.status === 401) return;
     shell.replaceChildren(pageHead(page.title), banner('bad', 'This page could not be loaded.', err.message), h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', text: 'Try again', onclick: () => route(true) })));
   }
-  if (token !== renderToken) return;
+  if (token !== renderToken) {
+    if (ctl && typeof ctl.cleanup === 'function') ctl.cleanup();
+    return;
+  }
+  currentPage = { name, ctl };
   content.replaceChildren(shell);
   if (!first) {
     const heading = content.querySelector('h1');
@@ -306,6 +324,20 @@ async function refreshWorkerPill(status) {
 setInterval(() => {
   if (!document.hidden) refreshWorkerPill();
 }, 30000);
+
+// ---------------------------------------------------------------- Inbox (ES modules, loaded on demand)
+
+const inboxHelpers = () => ({ h, api, toast, busy, confirmDialog, when, banner, pageHead, field, textInput, switchControl });
+
+async function pageInbox(root, params) {
+  const mod = await import('/assets/inbox.js');
+  return mod.mountInbox(root, params, inboxHelpers());
+}
+
+async function pageMailSettings(root, params) {
+  const mod = await import('/assets/inbox-settings.js');
+  await mod.mountMailSettings(root, params, inboxHelpers());
+}
 
 // ---------------------------------------------------------------- Status
 
@@ -1501,6 +1533,10 @@ async function pageActivity(root) {
 
 // ---------------------------------------------------------------- start
 
-if (!window.location.hash) history.replaceState(null, '', '#/status');
-refreshWorkerPill();
-route(true);
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+(async () => {
+  // Once setup is complete the Inbox is the start page; until then, Status.
+  const s = await refreshWorkerPill();
+  if (!window.location.hash) history.replaceState(null, '', s && s.setupMode ? '#/status' : '#/inbox');
+  route(true);
+})();
