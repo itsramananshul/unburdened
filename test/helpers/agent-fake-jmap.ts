@@ -39,7 +39,11 @@ export interface AgentFakeEmailInput {
   inReplyTo?: string[];
   references?: string[];
   headers?: Record<string, string | string[]>;
-  attachments?: { name: string; type?: string; size?: number }[];
+  attachments?: { name: string; type?: string; size?: number; content?: string; cid?: string }[];
+  /** HTML body, served as a text/html part next to the text part. */
+  html?: string;
+  /** Makes this email a read receipt (MDN) answering the given Message-ID, for MDN/parse. */
+  mdnFor?: { originalMessageId: string; disposition?: string };
 }
 
 export interface AgentFakeMailbox {
@@ -68,9 +72,11 @@ export interface AgentFakeEmailRecord {
   text: string;
   preview: string;
   extraHeaders: Record<string, { name: string; values: string[] }>;
-  attachments: { name: string; type: string; size: number }[];
+  attachments: { name: string; type: string; size: number; blobId?: string; content?: string; cid?: string | null }[];
   inReplyTo: string[];
   references: string[];
+  html?: string | null;
+  mdnFor?: { originalMessageId: string; disposition?: string } | null;
 }
 
 export interface AgentFakeIdentityInput {
@@ -114,6 +120,8 @@ export interface AgentFakeSubmission {
   envelope: { mailFrom: { email: string }; rcptTo: Array<{ email: string }> } | null;
   sendAt: string | null;
   createdAt: string;
+  /** "pending" while a delayed send can still be cancelled. */
+  undoStatus?: 'pending' | 'final' | 'canceled';
 }
 
 export interface AgentFakeOptions {
@@ -130,6 +138,12 @@ export interface AgentFakeOptions {
   calendars?: boolean;
   maxQueryLimit?: number;
   identities?: AgentFakeIdentityInput[];
+  /** Seconds; advertised as submission maxDelayedSend when set. */
+  maxDelayedSend?: number;
+  /** Default false. Advertise urn:ietf:params:jmap:mdn and answer MDN/parse. */
+  mdn?: boolean;
+  /** Clock used to check sendAt (default Date.now). */
+  now?: () => number;
 }
 
 class MethodError extends Error {
@@ -147,6 +161,7 @@ const MAIL = 'urn:ietf:params:jmap:mail';
 const SUBMISSION = 'urn:ietf:params:jmap:submission';
 const CONTACTS = 'urn:ietf:params:jmap:contacts';
 const CALENDARS = 'urn:ietf:params:jmap:calendars';
+const MDN = 'urn:ietf:params:jmap:mdn';
 
 // RFC 8621 keywords: no control chars/space and none of ( ) { ] % * " \
 // eslint-disable-next-line no-control-regex
@@ -244,7 +259,8 @@ export class AgentFakeJmapServer {
   /** Incremented for every Email/set, Mailbox/set, EmailSubmission/set and CalendarEvent/set. */
   mutatingCalls = 0;
 
-  private readonly opts: Required<Omit<AgentFakeOptions, 'identities'>>;
+  private readonly opts: Required<Omit<AgentFakeOptions, 'identities' | 'maxDelayedSend' | 'mdn' | 'now'>>;
+  private readonly extra: { maxDelayedSend: number | null; mdn: boolean; now: () => number };
   private server: Server | null = null;
   private emailCounter = 0;
   private mailboxCounter = 0;
@@ -270,6 +286,7 @@ export class AgentFakeJmapServer {
       calendars: opts.calendars ?? true,
       maxQueryLimit: opts.maxQueryLimit ?? 500,
     };
+    this.extra = { maxDelayedSend: opts.maxDelayedSend ?? null, mdn: opts.mdn ?? false, now: opts.now ?? (() => Date.now()) };
     const ids = opts.identities ?? [{ id: 'id1', name: 'Owner Example', email: this.username, isDefault: true }];
     for (const i of ids) this.addIdentity(i);
   }
@@ -385,9 +402,18 @@ export class AgentFakeJmapServer {
       text,
       preview: previewOf(text),
       extraHeaders,
-      attachments: (input.attachments ?? []).map((a) => ({ name: a.name, type: a.type ?? 'application/octet-stream', size: a.size ?? 1000 })),
+      attachments: (input.attachments ?? []).map((a, i) => ({
+        name: a.name,
+        type: a.type ?? 'application/octet-stream',
+        size: a.size ?? (a.content !== undefined ? Buffer.byteLength(a.content, 'utf8') : 1000),
+        blobId: `att-${id}-${i}`,
+        ...(a.content !== undefined ? { content: a.content } : {}),
+        cid: a.cid ?? null,
+      })),
       inReplyTo,
       references,
+      html: input.html ?? null,
+      mdnFor: input.mdnFor ?? null,
     };
     this.emails.set(id, rec);
     this.emailStateNum++;
@@ -490,6 +516,19 @@ export class AgentFakeJmapServer {
       this.sendJson(res, 201, { accountId: this.accountId, blobId, type: 'message/rfc822', size: Buffer.byteLength(raw, 'utf8') });
       return;
     }
+    const downloadMatch = /^\/jmap\/download\/([^/]+)\/([^/]+)\/([^/]*)$/.exec(pathname);
+    if (req.method === 'GET' && downloadMatch) {
+      const blobId = decodeURIComponent(downloadMatch[2]);
+      const content = this.blobContent(blobId);
+      if (decodeURIComponent(downloadMatch[1]) !== this.accountId || content === null) {
+        this.sendJson(res, 404, { type: 'notFound' });
+        return;
+      }
+      const body = Buffer.from(content, 'utf8');
+      res.writeHead(200, { 'Content-Type': url.searchParams.get('accept') || 'application/octet-stream', 'Content-Length': String(body.length) });
+      res.end(body);
+      return;
+    }
     if (req.method === 'POST' && pathname === '/jmap/api') {
       const raw = await this.readBody(req);
       let body: any;
@@ -525,6 +564,16 @@ export class AgentFakeJmapServer {
     this.sendJson(res, 404, { error: 'not found' });
   }
 
+  /** Content of an uploaded blob or of a seeded/created attachment; null when unknown. */
+  blobContent(blobId: string): string | null {
+    if (this.uploads.has(blobId)) return this.uploads.get(blobId) as string;
+    for (const rec of this.emails.values()) {
+      const a = rec.attachments.find((x) => x.blobId === blobId);
+      if (a) return a.content ?? `fake attachment ${a.name}`;
+    }
+    return null;
+  }
+
   private sessionJson(): Record<string, unknown> {
     const serverCaps: Record<string, unknown> = {
       [CORE]: {
@@ -542,7 +591,10 @@ export class AgentFakeJmapServer {
     const accountCaps: Record<string, unknown> = { [CORE]: {}, [MAIL]: {} };
     const primary: Record<string, string> = { [CORE]: this.accountId, [MAIL]: this.accountId };
     if (this.opts.submission) {
-      const subCaps = { submissionExtensions: this.opts.futureRelease ? { FUTURERELEASE: true } : {} };
+      const subCaps = {
+        ...(this.extra.maxDelayedSend !== null ? { maxDelayedSend: this.extra.maxDelayedSend } : {}),
+        submissionExtensions: this.opts.futureRelease ? { FUTURERELEASE: true } : {},
+      };
       serverCaps[SUBMISSION] = subCaps;
       accountCaps[SUBMISSION] = subCaps;
       primary[SUBMISSION] = this.accountId;
@@ -556,6 +608,11 @@ export class AgentFakeJmapServer {
       serverCaps[CALENDARS] = {};
       accountCaps[CALENDARS] = {};
       primary[CALENDARS] = this.accountId;
+    }
+    if (this.extra.mdn) {
+      serverCaps[MDN] = {};
+      accountCaps[MDN] = {};
+      primary[MDN] = this.accountId;
     }
     return {
       capabilities: serverCaps,
@@ -571,6 +628,7 @@ export class AgentFakeJmapServer {
       username: this.username,
       apiUrl: `${this.baseUrl}/jmap/api`,
       uploadUrl: `${this.baseUrl}/jmap/upload/{accountId}/`,
+      downloadUrl: `${this.baseUrl}/jmap/download/{accountId}/{blobId}/{name}?accept={type}`,
       eventSourceUrl: `${this.baseUrl}/jmap/eventsource/?types={types}&closeafter={closeafter}&ping={ping}`,
       state: '1',
     };
@@ -598,6 +656,8 @@ export class AgentFakeJmapServer {
         return this.identityGet(args);
       case 'EmailSubmission/set':
         return this.emailSubmissionSet(args);
+      case 'MDN/parse':
+        return this.mdnParse(args);
       case 'Contact/query':
         return this.contactQuery(args);
       case 'Contact/get':
@@ -860,7 +920,18 @@ export class AgentFakeJmapServer {
     if (filter.hasAttachment !== undefined) {
       if (Boolean(filter.hasAttachment) !== rec.attachments.length > 0) return false;
     }
-    const known = new Set(['operator', 'conditions', 'text', 'from', 'to', 'subject', 'before', 'after', 'inMailbox', 'hasKeyword', 'notKeyword', 'hasAttachment']);
+    if (filter.cc !== undefined) {
+      if (typeof filter.cc !== 'string') throw new MethodError('invalidArguments', 'filter.cc must be a string');
+      if (!this.addressText(rec.cc).includes(filter.cc.toLowerCase())) return false;
+    }
+    if (filter.header !== undefined) {
+      const hdr = filter.header;
+      if (!Array.isArray(hdr) || hdr.length < 1 || hdr.length > 2 || hdr.some((x: unknown) => typeof x !== 'string')) throw new MethodError('invalidArguments', 'filter.header must be [name] or [name, value]');
+      const values = this.headerValues(rec, hdr[0]);
+      if (values.length === 0) return false;
+      if (hdr.length === 2 && !values.some((v) => v.toLowerCase().includes(String(hdr[1]).toLowerCase()))) return false;
+    }
+    const known = new Set(['operator', 'conditions', 'text', 'from', 'to', 'cc', 'subject', 'before', 'after', 'inMailbox', 'hasKeyword', 'notKeyword', 'hasAttachment', 'header']);
     for (const key of Object.keys(filter)) {
       if (!known.has(key)) throw new MethodError('unsupportedFilter', `fake server does not support filter.${key}`);
     }
@@ -891,6 +962,11 @@ export class AgentFakeJmapServer {
       if (ta !== tb) return ascending ? ta - tb : tb - ta;
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
+    if (args.collapseThreads === true) {
+      // One email per thread: the first one in sort order (RFC 8621 4.4).
+      const seen = new Set<string>();
+      list = list.filter((e) => (seen.has(e.threadId) ? false : (seen.add(e.threadId), true)));
+    }
     const position = args.position === undefined ? 0 : args.position;
     if (!Number.isInteger(position) || position < 0) throw new MethodError('invalidArguments', 'position must be a non-negative integer');
     let requestedLimit: number | undefined;
@@ -974,18 +1050,24 @@ export class AgentFakeJmapServer {
     if (want('attachments')) {
       out.attachments = rec.attachments.map((a, i) => ({
         partId: String(i + 2),
-        blobId: `att-${rec.id}-${i}`,
+        blobId: a.blobId ?? `att-${rec.id}-${i}`,
         name: a.name,
         type: a.type,
         size: a.size,
-        disposition: 'attachment',
+        disposition: a.cid ? 'inline' : 'attachment',
+        ...(a.cid ? { cid: a.cid } : {}),
       }));
     }
     if (want('textBody')) {
       out.textBody = [{ partId: '1', blobId: rec.blobId, size: Buffer.byteLength(rec.text, 'utf8'), type: 'text/plain', charset: 'utf-8', disposition: null, name: null }];
     }
-    if (want('htmlBody')) out.htmlBody = [];
-    if (want('bodyValues')) out.bodyValues = { '1': { value: rec.text, isEncodingProblem: false, isTruncated: false } };
+    if (want('htmlBody')) {
+      out.htmlBody = rec.html ? [{ partId: 'html', blobId: `${rec.blobId}-html`, size: Buffer.byteLength(rec.html, 'utf8'), type: 'text/html', charset: 'utf-8', disposition: null, name: null }] : [];
+    }
+    if (want('bodyValues')) {
+      out.bodyValues = { '1': { value: rec.text, isEncodingProblem: false, isTruncated: false } };
+      if (rec.html) (out.bodyValues as Record<string, unknown>).html = { value: rec.html, isEncodingProblem: false, isTruncated: false };
+    }
     if (want('headers')) out.headers = this.headerNames(rec);
     if (all) {
       // Unrequested properties are omitted on purpose; callers must ask via `properties`.
@@ -1090,8 +1172,34 @@ export class AgentFakeJmapServer {
         if (v && typeof v.value === 'string') text += v.value;
       }
     }
+    let html: string | null = null;
+    if (Array.isArray(spec.htmlBody)) {
+      const values = (spec.bodyValues ?? {}) as Record<string, { value?: unknown }>;
+      for (const part of spec.htmlBody) {
+        if (part && typeof part.partId === 'string' && values[part.partId] && typeof values[part.partId].value === 'string') html = (html ?? '') + values[part.partId].value;
+      }
+    }
     const id = this.nextEmailId();
-    const messageId = typeof spec.messageId === 'string' && spec.messageId.length > 0 ? spec.messageId : `<${id.toLowerCase()}@example.test>`;
+    // RFC 8621 sends messageId as a list without angle brackets; this fake keeps them with brackets.
+    const rawMid = Array.isArray(spec.messageId) ? spec.messageId[0] : spec.messageId;
+    const messageId = typeof rawMid === 'string' && rawMid.length > 0 ? (rawMid.startsWith('<') ? rawMid : `<${rawMid}>`) : `<${id.toLowerCase()}@example.test>`;
+    const attachments: AgentFakeEmailRecord['attachments'] = [];
+    if (Array.isArray(spec.attachments)) {
+      for (const a of spec.attachments as Array<Record<string, unknown>>) {
+        if (!a || typeof a.blobId !== 'string') throw new MethodError('invalidProperties', 'attachment needs a blobId');
+        const content = this.blobContent(a.blobId);
+        if (content === null) throw new MethodError('invalidProperties', `blob ${a.blobId} does not exist`);
+        attachments.push({ name: typeof a.name === 'string' ? a.name : 'attachment', type: typeof a.type === 'string' ? a.type : 'application/octet-stream', size: Buffer.byteLength(content, 'utf8'), blobId: a.blobId, content, cid: typeof a.cid === 'string' ? a.cid : null });
+      }
+    }
+    const extraHeaders: AgentFakeEmailRecord['extraHeaders'] = {};
+    for (const [key, value] of Object.entries(spec)) {
+      const m = /^header:([^:]+)(?::[a-zA-Z]+)?$/.exec(key);
+      if (!m) continue;
+      const list = Array.isArray(value) ? value : [value];
+      const text = list.map((v) => (v && typeof v === 'object' ? String((v as { email?: unknown }).email ?? '') : String(v))).join(', ');
+      extraHeaders[m[1].toLowerCase()] = { name: m[1], values: [text] };
+    }
     const inReplyTo = Array.isArray(spec.inReplyTo) ? (spec.inReplyTo as string[]).slice(0, 20) : [];
     const references = Array.isArray(spec.references) ? (spec.references as string[]).slice(0, 20) : [];
     const threadId = this.threadForRefs([...inReplyTo, ...references]) ?? `T${++this.threadCounter}`;
@@ -1114,10 +1222,12 @@ export class AgentFakeJmapServer {
       subject: typeof spec.subject === 'string' ? spec.subject : '',
       text,
       preview: previewOf(text),
-      extraHeaders: {},
-      attachments: [],
+      extraHeaders,
+      attachments,
       inReplyTo,
       references,
+      html,
+      mdnFor: null,
     };
     this.emails.set(id, rec);
     this.emailStateNum++;
@@ -1128,6 +1238,18 @@ export class AgentFakeJmapServer {
     const keywords: Record<string, true> = { ...rec.keywords };
     const mailboxIds: Record<string, true> = { ...rec.mailboxIds };
     for (const [path, value] of Object.entries(patch)) {
+      // RFC 8620 5.3: a whole property may be replaced, e.g. { mailboxIds: { mb3: true } }.
+      if ((path === 'mailboxIds' || path === 'keywords') && value && typeof value === 'object' && !Array.isArray(value)) {
+        try {
+          const next = path === 'mailboxIds' ? this.normalizeMailboxIds(value) : this.normalizeKeywords(value);
+          const target = path === 'mailboxIds' ? mailboxIds : keywords;
+          for (const k of Object.keys(target)) delete target[k];
+          Object.assign(target, next);
+        } catch (err) {
+          return { error: { type: 'invalidProperties', description: (err as Error).message } };
+        }
+        continue;
+      }
       const parts = path.split('/');
       if (parts.length !== 2) return { error: { type: 'invalidPatch', description: `unsupported patch path "${path}"` } };
       const [container, rawToken] = parts;
@@ -1366,8 +1488,12 @@ export class AgentFakeJmapServer {
             continue;
           }
           const ts = Date.parse(String(spec.sendAt));
-          if (Number.isNaN(ts) || ts <= Date.now()) {
+          if (Number.isNaN(ts) || ts <= this.extra.now()) {
             notCreated[clientId] = { type: 'invalidProperties', description: 'sendAt must be in the future' };
+            continue;
+          }
+          if (this.extra.maxDelayedSend !== null && ts - this.extra.now() > this.extra.maxDelayedSend * 1000) {
+            notCreated[clientId] = { type: 'invalidProperties', description: 'sendAt is later than maxDelayedSend allows' };
             continue;
           }
           sendAt = new Date(ts).toISOString();
@@ -1388,14 +1514,72 @@ export class AgentFakeJmapServer {
           envelope: spec.envelope ?? null,
           sendAt,
           createdAt: new Date().toISOString(),
+          undoStatus: sendAt ? 'pending' : 'final',
         });
-        created[clientId] = { id: submissionId, sendAt };
+        created[clientId] = { id: submissionId, sendAt, undoStatus: sendAt ? 'pending' : 'final' };
+      }
+    }
+    const updated: Record<string, null> = {};
+    const notUpdated: Record<string, { type: string; description?: string }> = {};
+    if (args.update !== undefined && typeof args.update === 'object' && args.update !== null) {
+      for (const [id, patch] of Object.entries(args.update as Record<string, any>)) {
+        const sub = this.submissions.find((x) => x.id === id);
+        if (!sub) {
+          notUpdated[id] = { type: 'notFound' };
+          continue;
+        }
+        if (!patch || typeof patch !== 'object' || patch.undoStatus !== 'canceled' || Object.keys(patch).length !== 1) {
+          notUpdated[id] = { type: 'invalidProperties', description: 'only undoStatus: "canceled" can be set' };
+          continue;
+        }
+        const pending = sub.undoStatus === 'pending' && sub.sendAt !== null && Date.parse(sub.sendAt) > this.extra.now();
+        if (!pending) {
+          notUpdated[id] = { type: 'cannotUnsend', description: 'the message was already sent' };
+          continue;
+        }
+        sub.undoStatus = 'canceled';
+        updated[id] = null;
       }
     }
     return {
       accountId: this.accountId,
       ...(Object.keys(created).length > 0 ? { created } : {}),
       ...(Object.keys(notCreated).length > 0 ? { notCreated } : {}),
+      ...(Object.keys(updated).length > 0 ? { updated } : {}),
+      ...(Object.keys(notUpdated).length > 0 ? { notUpdated } : {}),
+    };
+  }
+
+  // ---- MDN (RFC 9007) ----
+
+  private mdnParse(args: Record<string, any>): Record<string, any> {
+    this.requireAccount(args);
+    if (!this.extra.mdn) throw new MethodError('unknownMethod', 'MDN is disabled on this fake server');
+    if (!Array.isArray(args.blobIds)) throw new MethodError('invalidArguments', 'blobIds must be an array');
+    const parsed: Record<string, unknown> = {};
+    const notParsable: string[] = [];
+    const notFound: string[] = [];
+    for (const blobId of args.blobIds as string[]) {
+      const rec = [...this.emails.values()].find((e) => e.blobId === blobId);
+      if (!rec) notFound.push(blobId);
+      else if (!rec.mdnFor) notParsable.push(blobId);
+      else {
+        parsed[blobId] = {
+          forEmailId: null,
+          subject: rec.subject,
+          textBody: rec.text,
+          reportingUA: 'fake-mua',
+          disposition: { actionMode: 'manual-action', sendingMode: 'mdn-sent-manually', type: rec.mdnFor.disposition ?? 'displayed' },
+          finalRecipient: `rfc822; ${rec.from[0]?.email ?? ''}`,
+          originalMessageId: rec.mdnFor.originalMessageId,
+        };
+      }
+    }
+    return {
+      accountId: this.accountId,
+      ...(Object.keys(parsed).length > 0 ? { parsed } : {}),
+      ...(notParsable.length > 0 ? { notParsable } : {}),
+      ...(notFound.length > 0 ? { notFound } : {}),
     };
   }
 
