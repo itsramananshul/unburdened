@@ -12,6 +12,8 @@ export interface ImapEnv {
   server: FakeImapServer;
   mail: ImapMailStore;
   warnings: string[];
+  /** Run before the temp directory is removed (Windows cannot remove open files). */
+  defer(fn: () => void): void;
   /** A further store on the same server and index file, like a restarted process. */
   open(extra?: Partial<ImapMailStoreOptions>): ImapMailStore;
 }
@@ -28,6 +30,7 @@ export async function setupImap(
   await server.start();
   const stores: ImapMailStore[] = [];
   const warnings: string[] = [];
+  const deferred: (() => void)[] = [];
   const open = (more: Partial<ImapMailStoreOptions> = {}): ImapMailStore => {
     const mail = new ImapMailStore({
       host: '127.0.0.1',
@@ -46,7 +49,8 @@ export async function setupImap(
   t.after(async () => {
     for (const store of stores) await store.close().catch(() => undefined);
     await server.stop();
+    for (const fn of deferred) fn();
     cleanupDir(dir);
   });
-  return { dir, server, mail: open(), warnings, open };
+  return { dir, server, mail: open(), warnings, open, defer: (fn) => void deferred.push(fn) };
 }
