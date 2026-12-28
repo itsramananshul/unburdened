@@ -182,6 +182,18 @@ export class JmapMailStore implements MailStore {
     await this.patch(emailId, patch);
   }
 
+  async destroyDraft(emailId: string): Promise<void> {
+    const accountId = await this.client.accountId();
+    const args = await this.client.call('Email/set', { accountId, destroy: [emailId] });
+    const notDestroyed = args.notDestroyed as Record<string, { type?: string; description?: string }> | undefined;
+    if (notDestroyed && notDestroyed[emailId]) {
+      throw new JmapMethodError(String(notDestroyed[emailId].type ?? 'unknown'), 'Email/set', notDestroyed[emailId].description);
+    }
+    if (!Array.isArray(args.destroyed) || !(args.destroyed as string[]).includes(emailId)) {
+      throw new JmapMethodError('notDestroyed', 'Email/set', 'server did not report the draft as destroyed');
+    }
+  }
+
   // ---- change notifications ----
 
   watchChanges(options: MailWatchOptions): MailWatcher {

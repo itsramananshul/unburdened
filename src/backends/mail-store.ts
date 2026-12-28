@@ -109,8 +109,8 @@ export interface MailWatcher {
 }
 
 /**
- * The one mail-server interface used by the worker. Implementations must never delete mail,
- * send mail, delete mailboxes or change subscriptions; the write methods only add/remove
+ * The one mail-server interface used by the worker. Implementations must never delete mail
+ * (apart from destroyDraft), send mail, delete mailboxes or change subscriptions; the write methods only add/remove
  * the explicitly named items and never replace an email's whole keyword or mailbox set.
  */
 export interface MailStore {
@@ -140,6 +140,13 @@ export interface MailStore {
   addToMailboxes(emailId: string, mailboxIds: string[]): Promise<void>;
   /** Remove the email from the given mailboxes only. */
   removeFromMailboxes(emailId: string, mailboxIds: string[]): Promise<void>;
+
+  /**
+   * Destroy one draft the worker created itself (undo of an automatic reply draft). Callers
+   * must first check that the email is still that unchanged draft. This is the only deletion
+   * the worker may do. Optional: backends without it cannot undo automatic drafts.
+   */
+  destroyDraft?(emailId: string): Promise<void>;
 
   // ---- change notifications ----
   watchChanges(options: MailWatchOptions): MailWatcher;
