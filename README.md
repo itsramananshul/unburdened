@@ -74,9 +74,10 @@ worker as before and prints `dashboard: not started: <reason>` on stderr.
 - **Address.** `127.0.0.1:8080` by default; change it in the `dashboard` config section or with
   `UNBURDENED_DASHBOARD_HOST` / `UNBURDENED_DASHBOARD_PORT`. The Docker image listens on
   `0.0.0.0:8080`. `GET /healthz` answers `ok` without signing in and shows nothing else.
-- **Pages.** Status (worker, last sync, queue, last error, mail and AI connection, version, agent
-  address and token), Connections, Sorting, AI features, Preview and Activity (recent emails and
-  what was done, recent runs with Undo, worker errors). There is no chat.
+- **Pages.** Inbox (see [Using the inbox](#using-the-inbox)), Status (worker, last sync, queue,
+  last error, mail and AI connection, version, agent address and token), Connections, Sorting, AI
+  features, Preview, Activity (recent emails and what was done, recent runs with Undo, worker
+  errors) and Inbox settings. There is no chat.
 - **Sign-in.** One owner password. The session cookie is `HttpOnly` and `SameSite=Strict`. A
   session ends after 12 hours without use, after 7 days, or on sign-out. After 5 wrong passwords
   from one address in 15 minutes, that address waits. Every change must come from the dashboard's
@@ -90,6 +91,149 @@ worker as before and prints `dashboard: not started: <reason>` on stderr.
 - **Saving.** Every save is checked with the same rules as `check-config`; errors are shown next
   to the field. The config is written atomically, the previous version is kept as
   `config.json.bak`, and the agent and worker restart with the new settings.
+
+## Using the inbox
+
+The dashboard has its own mail client. Open **Inbox** in the menu; it is the first page once setup
+is done. It reads and writes your mail on the JMAP server, behind the same sign-in as the rest of
+the dashboard. The browser never sees your mail password and can only ask for the actions listed
+here, not send its own JMAP calls.
+
+**Reading**
+
+- Folders and labels are on the left, with label colours you pick in Inbox settings. Above the
+  list are tabs. By default they are Important and Other when priority is on (otherwise just
+  Inbox), plus one tab per approved `copy` filing folder. You can set your own tabs instead:
+  any folder or label.
+- Each row shows the sender, subject, the worker's one-line summary when there is one, labels,
+  date, unread state and a paper clip for attachments. The list loads more as you scroll and updates
+  by itself when new mail arrives (push from the server, or a check every `pollSeconds`).
+- Quoted text in a reply is folded away. Attachments can be downloaded; images and text files can
+  be previewed.
+- Email is treated as untrusted. HTML mail is cleaned (no scripts, no `on…` handlers, no
+  `javascript:` links) and shown in a sandboxed frame that cannot run scripts. Links open in a new
+  tab without telling the site where you came from. Remote images are blocked until you click
+  **Show images** (this message) or **Always show from this sender**.
+- Search: plain words search the whole message. You can also use `from:`, `to:`, `cc:`,
+  `subject:`, `text:`, `in:folder`, `label:name`, `has:attachment`, `is:unread`, `is:read`,
+  `is:starred`, `before:2026-03-01` and `after:2026-01-15`. Put a value in quotes when it has
+  spaces, and a minus in front to exclude: `-from:ann`, `-label:newsletters`.
+
+**Acting on mail**
+
+Archive, move to Trash, move to a folder, add or remove a label, read or unread, star, spam and
+not spam, snooze, mute and unsubscribe. Trash only moves mail to the Trash folder; the inbox
+never deletes mail permanently. Each action shows at once and comes with an **Undo** button; if
+the server refuses it, the screen goes back. Every change is written to the audit log.
+
+- **Mute** a conversation and new replies in it are archived as they arrive. Unmute it in
+  Inbox settings.
+- **Unsubscribe** uses the message's List-Unsubscribe link or address and always asks first.
+- **Snooze** (needs the `snooze` section) offers the snooze times set up there, or a time you
+  pick.
+
+**Writing**
+
+- New message, reply, reply all and forward. Addresses autocomplete from your contacts and recent
+  mail. Write in plain text or simple formatting (bold, italic, links, lists); formatted mail is
+  sent with a plain text copy. Attachments are uploaded to the mail server. Your signature is added
+  for you, and the draft is saved to Drafts every few seconds.
+- **Undo send.** After you press Send the message waits 10 seconds (change it in Inbox settings,
+  0 to 120) with an Undo button. Undo puts it back in the compose window.
+- **Send later.** Pick a time and the mail server holds the message (FUTURERELEASE) when it
+  supports a delay that long; otherwise Unburdened keeps it in its database and sends it at that
+  time, also after a restart. Scheduled messages are listed in Inbox settings, where you can
+  cancel them.
+- **Remind me** if nobody replies in 1, 2, 3 or 7 days: the sent message comes back to the Inbox
+  with `$label:follow-up`, unless someone replies first. This needs follow-ups switched on and the
+  worker running; the compose window says so when they are not.
+- **Snippets.** Type `;` in the message to pick one. Snippets can use `{first_name}`,
+  `{last_name}`, `{name}`, `{email}`, `{my_name}`, `{my_first_name}` and `{my_email}`; any other
+  `{word}` is asked for when you insert it. Manage them in Inbox settings.
+- **Instant Intro** (`i` on an introduction email) replies to everyone, moves the person who
+  introduced you to Bcc and starts with a thank-you line.
+- **Quick Quote.** Select some text in a message and press `q`: the reply quotes only that text.
+- **Read status** is off until you turn it on in Inbox settings. *Read receipts* ask the other
+  person's mail app to send one back; many apps ask the reader first or never send one. *Open
+  tracking* adds a tiny invisible image to the message and needs a public `https` address for the
+  dashboard. When the image loads, only a random code and the time are stored; not the reader's
+  address, browser or location. Many mail apps load images through a proxy or block them, so
+  opens are a hint, not proof. Recent opens and receipts are listed in Inbox settings.
+- The side panel shows what your own mail and contacts know about the sender. Nothing is looked
+  up online.
+
+**Offline**
+
+The app itself is cached, and recent conversations are kept in the browser so you can read them
+offline. Archive, label, read, star and similar actions you take offline are queued and done when
+you are back online. Sending never happens from that queue: offline, Send is refused and the
+message stays in the compose window. Signing out clears the cached mail and the queue.
+
+**Keyboard**
+
+Press `?` for this list in the app, or `Ctrl+K` (`Cmd+K` on a Mac) to find any command by name.
+Shortcuts are off while you type in a field, except the ones marked for compose.
+
+| Key | What it does |
+|---|---|
+| `j` / `k` | Next / previous conversation |
+| `Enter` or `o` | Open conversation |
+| `u` or `Esc` | Back to the list |
+| `e` | Archive |
+| `#` | Move to Trash |
+| `l` | Label |
+| `v` | Move to folder |
+| `s` | Star or unstar |
+| `Shift+U` / `Shift+I` | Mark unread / read |
+| `h` | Snooze |
+| `!` | Mark as spam |
+| `m` | Mute conversation |
+| `x` | Select conversation |
+| `c` | New message |
+| `r` / `a` / `f` | Reply / reply all / forward |
+| `q` | Reply quoting the selected text |
+| `i` | Instant Intro |
+| `;` | Insert snippet |
+| `/` | Search |
+| `g` then `i` / `s` / `d` | Go to Inbox / Sent / Drafts |
+| `Ctrl+Enter` (`Cmd+Enter`) | Send (compose) |
+| `Esc` | Close the compose window, keeping the draft (compose) |
+| `Ctrl+Z` (`Cmd+Z`) | Undo the last action |
+| `Ctrl+K` (`Cmd+K`) | Command palette |
+| `?` | Keyboard shortcuts |
+
+**Settings**
+
+Inbox settings has the tabs, undo-send time, signature, snooze, read status, scheduled sends,
+snippets, label colours, senders whose images you allowed, muted conversations and the shortcut
+list. They are stored in the `inbox` section of the config:
+
+```json
+{
+  "inbox": {
+    "splitTabs": [
+      { "id": "inbox", "name": "Inbox", "type": "other" },
+      { "id": "clients", "name": "Clients", "type": "label", "label": "clients" },
+      { "id": "receipts", "name": "Receipts", "type": "folder", "folder": ["Split", "Receipts"] }
+    ],
+    "undoSendSeconds": 10,
+    "signature": "Ann",
+    "readReceipts": false,
+    "tracking": { "enabled": false, "publicBaseUrl": "" },
+    "pollSeconds": 60
+  }
+}
+```
+
+Leave out `splitTabs` (or set it to `"auto"`) for the default tabs. A `folder` tab shows mail
+that is in both the Inbox and that folder, as a `copy` filing rule leaves it.
+
+**Try it with made-up mail**
+
+`node scripts/dev/inbox-fake.ts` starts the dashboard on `http://127.0.0.1:18090` against the
+fake mail server used by the tests, filled with made-up mail (`--port` to change the port). Sign in
+with `dev-inbox-password`. Its data is in `.test-env/inbox-dev/` and is reset on every start. It
+connects to no real mail server or AI service and is not part of the Docker image.
 
 ## Set up the AI agent on your own mail server
 
@@ -562,6 +706,12 @@ Origin check, that saved secrets never appear in a response, the config file or 
 validation and atomic saves with a `.bak`, a preview that changes nothing on the fake server, Undo
 from the Activity page, setup mode, and `serve` without an admin password.
 `test/dashboard-secrets.test.ts` covers the encrypted secret store.
+`test/inbox-api.test.ts` covers the inbox against the fake mail server: sign-in and the Origin
+check on every mail endpoint, cleaned HTML and blocked images, Trash that never deletes, undo send,
+send later (local and on the server, across a restart, and cancelled), drafts, uploads, mute,
+snooze, Instant Intro, Quick Quote, read receipts and the tracking image. `test/inbox-units.test.ts`
+covers the search parser, the keyboard map (no key used twice), the offline queue (never sends),
+snippets and the HTML cleaner.
 
 ## Not built yet
 
