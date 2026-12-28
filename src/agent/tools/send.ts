@@ -96,6 +96,13 @@ function buildReplyTargets(
       'original recipients',
     ).filter((a) => !own.has(a));
   }
+  // A note to self (from one of our addresses to only our addresses): the reply goes back to it.
+  if (primary.length === 0) {
+    primary = validateEmailList(
+      email.to.map((a) => a.email).filter((e): e is string => typeof e === 'string' && e.length > 0),
+      'original recipients',
+    ).filter((a) => own.has(a));
+  }
   if (primary.length === 0) throw new ToolError('The original email has no participants to reply to.');
   if (mode === 'reply_all') {
     const extra = validateEmailList(

@@ -298,3 +298,24 @@ test('undoSendSeconds 0: sends are submitted immediately and cannot be cancelled
     await env.dispose();
   }
 });
+
+test('reply to a note to self goes back to our own address; replying to our own sent mail goes to its recipients', async () => {
+  const env = await setupAgentEnv({ agent: { undoSendSeconds: 0 } });
+  try {
+    const s = env.server;
+    const self = s.addEmail({ from: 'owner@example.test', to: ['owner@example.test'], subject: 'Note to self', text: 'remember', messageId: 'self-1@example.test' });
+    const r1 = await runTool(env, 'reply', { email_id: self, body: 'Got it' });
+    assert.equal(r1.data.status, 'sent');
+    const sent1 = s.email(s.submissions[0].emailId);
+    assert.deepEqual(sent1.to.map((a) => a.email), ['owner@example.test']);
+    assert.equal(sent1.subject, 'Re: Note to self');
+    assert.deepEqual(sent1.mailboxIds, { [s.sentId]: true });
+
+    const out = s.addEmail({ from: 'owner@example.test', to: ['alice@example.test'], subject: 'Plan', text: 'hi' });
+    await runTool(env, 'reply', { email_id: out, body: 'Following up' });
+    const sent2 = s.email(s.submissions[1].emailId);
+    assert.deepEqual(sent2.to.map((a) => a.email), ['alice@example.test']);
+  } finally {
+    await env.dispose();
+  }
+});
