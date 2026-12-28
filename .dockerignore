@@ -1,0 +1,17 @@
+node_modules
+.git
+.github
+test
+docs
+logs
+*.log
+PLAN.md
+data
+.test-env
+reports
+*.db
+.env*
+*.local.json
+unburdened.config.json
+Dockerfile
+docker-compose.yml

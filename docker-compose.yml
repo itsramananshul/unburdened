@@ -1,0 +1,37 @@
+# Unburdened with Docker Compose.
+#
+# 1. Replace the two placeholder values below (or put them in a .env file next to this one).
+# 2. docker compose up -d
+# 3. Open http://<host>:8080, sign in with UNBURDENED_ADMIN_PASSWORD and follow the setup.
+#
+# Put the dashboard behind HTTPS (a reverse proxy such as Caddy, Traefik or nginx) before you
+# open it to the internet: the sign-in password and your settings travel over this connection.
+# Everything the app keeps (config, encrypted secrets, database) is in the "unburdened-data"
+# volume; back that volume up.
+
+services:
+  unburdened:
+    image: ghcr.io/itsramananshul/unburdened:latest
+    # build: .   # use this instead of "image" to build from a checkout
+    restart: unless-stopped
+    ports:
+      - "8080:8080"   # dashboard
+      - "8787:8787"   # agent API (only needed if you use it)
+      - "8788:8788"   # agent MCP server (only needed if you use it)
+    environment:
+      # Required. The dashboard sign-in password (12+ characters).
+      UNBURDENED_ADMIN_PASSWORD: "change-me-to-a-long-password"
+      # Required. Encrypts the passwords and keys you save in the dashboard. Keep it safe:
+      # without it the saved secrets cannot be read. Generate one with: openssl rand -base64 32
+      UNBURDENED_SECRET_KEY: "change-me-to-a-long-random-value"
+      # Optional. Set these to manage a value here instead of in the dashboard; a value set
+      # here always wins over one saved in the dashboard.
+      # UNBURDENED_JMAP_USER: ""
+      # UNBURDENED_JMAP_PASS: ""
+      # UNBURDENED_API_KEY: ""
+      # UNBURDENED_AGENT_TOKEN: ""
+    volumes:
+      - unburdened-data:/data
+
+volumes:
+  unburdened-data:
