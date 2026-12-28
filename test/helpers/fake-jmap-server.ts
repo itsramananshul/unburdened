@@ -185,6 +185,10 @@ export class FakeJmapServer {
   /** Number of mutating JMAP calls received (Email/set, Mailbox/set). */
   mutatingCalls = 0;
   requests: RequestLogEntry[] = [];
+  /** Every JMAP method name received, in order (e.g. to prove no EmailSubmission/set was called). */
+  methodCalls: string[] = [];
+  /** Ids destroyed through Email/set destroy (only drafts may be destroyed). */
+  destroyedEmailIds: string[] = [];
 
   private server: Server | null = null;
   private emailCounter = 0;
@@ -676,6 +680,7 @@ export class FakeJmapServer {
   }
 
   private dispatch(method: string, args: Record<string, any>): Record<string, any> {
+    this.methodCalls.push(method);
     switch (method) {
       case 'Core/echo':
         return args;
@@ -1027,8 +1032,39 @@ export class FakeJmapServer {
   private emailSet(args: Record<string, any>): Record<string, any> {
     this.requireAccount(args);
     this.mutatingCalls++;
-    if (args.create !== undefined || args.destroy !== undefined) {
-      throw new MethodError('forbidden', 'fake server only supports Email/set update patches');
+    if (args.create !== undefined) {
+      throw new MethodError('forbidden', 'fake server only supports Email/set update patches and destroying drafts');
+    }
+    if (args.destroy !== undefined) {
+      if (args.update !== undefined || !Array.isArray(args.destroy)) {
+        throw new MethodError('invalidArguments', 'destroy must be an array of ids and come alone');
+      }
+      // Only drafts may be destroyed: the worker may remove the reply drafts it created, nothing else.
+      const oldState = String(this.emailStateNum);
+      const destroyed: string[] = [];
+      const notDestroyed: Record<string, { type: string; description?: string }> = {};
+      for (const id of args.destroy as unknown[]) {
+        const rec = typeof id === 'string' ? this.emails.get(id) : undefined;
+        if (!rec) {
+          notDestroyed[String(id)] = { type: 'notFound' };
+          continue;
+        }
+        if (!rec.keywords['$draft']) {
+          notDestroyed[rec.id] = { type: 'forbidden', description: 'fake server only destroys drafts' };
+          continue;
+        }
+        this.emails.delete(rec.id);
+        this.destroyedEmailIds.push(rec.id);
+        destroyed.push(rec.id);
+        this.bumpEmailState('destroyed', rec.id);
+      }
+      return {
+        accountId: this.accountId,
+        oldState,
+        newState: String(this.emailStateNum),
+        ...(destroyed.length > 0 ? { destroyed } : {}),
+        ...(Object.keys(notDestroyed).length > 0 ? { notDestroyed } : {}),
+      };
     }
     if (args.update === undefined || typeof args.update !== 'object' || args.update === null || Array.isArray(args.update)) {
       throw new MethodError('invalidArguments', 'update must be an object');
