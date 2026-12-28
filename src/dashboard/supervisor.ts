@@ -8,6 +8,9 @@
 import type { AppConfig, EnvMap } from '../config.ts';
 import { closeMailStore } from '../backends/index.ts';
 import { createRuntimeFromConfig, type AgentRuntime } from '../agent/runtime.ts';
+import { AgentProviderError } from '../agent/errors.ts';
+import type { AgentModelProvider } from '../agent/provider.ts';
+import { InboxService } from '../inbox/service.ts';
 import { resolveApiToken } from '../api/auth.ts';
 import { startApiServer } from '../api/server.ts';
 import { startMcpHttpServer } from '../mcp/http.ts';
@@ -44,11 +47,37 @@ export interface SupervisorOptions {
   fetchImpl?: typeof fetch;
   /** Bind address for the agent API and MCP server (UNBURDENED_AGENT_HOST); null keeps the config's. */
   agentHost?: string | null;
+  /** Tests only: clock, timers and private-host unsubscribe for the shared runtime. */
+  runtimeOptions?: { now?: () => number; timers?: boolean; allowPrivateUnsubscribeHosts?: boolean };
+  /** Tests only: the inbox's push watcher and poll timer (default on). */
+  inboxWatch?: boolean;
 }
+
+/** Used when no AI provider is configured: mail features work, AI requests fail clearly. */
+const NO_AI_PROVIDER: AgentModelProvider = {
+  name: 'none',
+  model: 'none',
+  async chat() {
+    throw new AgentProviderError('No AI provider is configured', { code: 'invalid' });
+  },
+};
 
 interface AgentPart {
   runtime: AgentRuntime;
+  /** False when the runtime is the shared one owned by the mail part. */
+  ownsRuntime: boolean;
   servers: { kind: 'api' | 'mcp'; url: string; port: number; close: () => Promise<void> }[];
+}
+
+/**
+ * One AgentRuntime shared by the inbox, the agent API and the MCP server, so there is exactly
+ * one undo-send queue per database (two runtimes on one database could send a message twice).
+ */
+interface MailPart {
+  runtime: AgentRuntime;
+  inbox: InboxService;
+  /** The runtime has no AI provider; the agent servers then build their own (and report why it fails). */
+  noAi: boolean;
 }
 
 interface WorkerPart {
@@ -66,6 +95,7 @@ export class Supervisor {
   private queue: Promise<void> = Promise.resolve();
   private agent: AgentPart | null = null;
   private worker: WorkerPart | null = null;
+  private mail: MailPart | null = null;
   private stopped = false;
 
   configState: RawConfigState = { exists: false, raw: null, readError: null };
@@ -77,6 +107,8 @@ export class Supervisor {
   problems: LoggedProblem[] = [];
   mailCheck: ConnectionCheck | null = null;
   aiCheck: ConnectionCheck | null = null;
+  inboxState: PartState = 'off';
+  inboxReason = 'The inbox starts once the mail connection is set up.';
 
   constructor(opts: SupervisorOptions) {
     this.opts = opts;
@@ -129,6 +161,15 @@ export class Supervisor {
     if (this.problems.length > MAX_PROBLEMS) this.problems.splice(0, this.problems.length - MAX_PROBLEMS);
   }
 
+  /** The running inbox service, or null (see inboxReason). */
+  get inbox(): InboxService | null {
+    return this.mail?.inbox ?? null;
+  }
+
+  get workerRunning(): boolean {
+    return this.workerState === 'running';
+  }
+
   /** Open the worker database for a read or a dashboard action; null in setup mode. */
   openStore(): Store | null {
     const cfg = this.config;
@@ -144,7 +185,9 @@ export class Supervisor {
     return this.enqueue(async () => {
       if (scope === 'agent') {
         await this.stopAgent();
+        await this.stopMail();
         this.loadConfig();
+        await this.startMail();
         await this.startAgent();
         return;
       }
@@ -193,11 +236,72 @@ export class Supervisor {
       this.agentReason = `Waiting for setup: ${why}.`;
       this.workerState = 'waiting';
       this.workerReason = this.agentReason;
+      this.inboxState = 'waiting';
+      this.inboxReason = this.agentReason;
       this.opts.log(`setup mode: ${why}; the agent and worker start once the config is valid\n`);
       return;
     }
+    await this.startMail();
     await this.startAgent();
     await this.startWorker();
+  }
+
+  private runtimeOpts(): { now?: () => number; timers?: boolean; allowPrivateUnsubscribeHosts?: boolean; fetchImpl?: typeof fetch } {
+    return { ...(this.opts.runtimeOptions ?? {}), ...(this.opts.fetchImpl ? { fetchImpl: this.opts.fetchImpl } : {}) };
+  }
+
+  private async startMail(): Promise<void> {
+    const cfg = this.config;
+    if (!cfg || this.stopped) return;
+    if (cfg.imap) {
+      this.inboxState = 'off';
+      this.inboxReason = 'The inbox needs a JMAP mail server; this config uses IMAP.';
+      return;
+    }
+    const env = this.env();
+    let runtime: AgentRuntime | null = null;
+    let noAi = false;
+    try {
+      try {
+        runtime = createRuntimeFromConfig(cfg, { env, ...this.runtimeOpts() });
+      } catch (err) {
+        // Without a working AI setting the inbox still works; only AI requests fail.
+        if (!(err instanceof AgentProviderError)) throw err;
+        runtime = createRuntimeFromConfig(cfg, { env, ...this.runtimeOpts(), provider: NO_AI_PROVIDER });
+        noAi = true;
+      }
+      const inbox = new InboxService({
+        config: cfg,
+        env,
+        runtime,
+        ...(this.opts.fetchImpl ? { fetchImpl: this.opts.fetchImpl } : {}),
+        ...(this.opts.runtimeOptions?.now ? { now: this.opts.runtimeOptions.now } : {}),
+        log: (line) => this.opts.log(this.redact(line)),
+        watch: this.opts.inboxWatch !== false,
+        workerRunning: () => this.workerRunning,
+      });
+      this.mail = { runtime, inbox, noAi };
+      this.inboxState = 'running';
+      this.inboxReason = '';
+    } catch (err) {
+      if (runtime) await closeRuntime(runtime);
+      const message = this.redact((err as Error).message);
+      this.inboxState = 'waiting';
+      this.inboxReason = `The inbox could not start: ${message}`;
+      this.opts.log(`inbox: not started: ${message}\n`);
+    }
+  }
+
+  private async stopMail(): Promise<void> {
+    const part = this.mail;
+    this.mail = null;
+    if (!part) return;
+    try {
+      part.inbox.close();
+    } finally {
+      await closeRuntime(part.runtime);
+    }
+    this.inboxState = 'off';
   }
 
   private async startAgent(): Promise<void> {
@@ -210,11 +314,13 @@ export class Supervisor {
     }
     const env = this.env();
     let runtime: AgentRuntime | null = null;
+    const shared = this.mail && !this.mail.noAi ? this.mail.runtime : null;
+    const ownsRuntime = shared === null;
     const servers: AgentPart['servers'] = [];
     try {
       const apiToken = resolveApiToken(cfg.api.tokenEnv, env);
       const mcpToken = resolveApiToken(cfg.mcp.tokenEnv, env);
-      runtime = createRuntimeFromConfig(cfg, { env, ...(this.opts.fetchImpl ? { fetchImpl: this.opts.fetchImpl } : {}) });
+      runtime = shared ?? createRuntimeFromConfig(cfg, { env, ...this.runtimeOpts() });
       const host = (fallback: string) => this.opts.agentHost ?? fallback;
       const api = await startApiServer({ runtime, token: apiToken, host: host(cfg.api.host), port: cfg.api.port, maxBodyBytes: cfg.api.maxBodyBytes });
       servers.push({ kind: 'api', url: api.url, port: api.port, close: () => api.close() });
@@ -227,13 +333,13 @@ export class Supervisor {
         maxBodyBytes: cfg.mcp.maxBodyBytes,
       });
       servers.push({ kind: 'mcp', url: mcp.url, port: mcp.port, close: () => mcp.close() });
-      this.agent = { runtime, servers };
+      this.agent = { runtime, ownsRuntime, servers };
       this.agentState = 'running';
       this.agentReason = '';
       for (const s of servers) this.opts.announce?.(s.url);
     } catch (err) {
       await Promise.all(servers.map((s) => s.close().catch(() => undefined)));
-      if (runtime) await closeRuntime(runtime);
+      if (runtime && ownsRuntime) await closeRuntime(runtime);
       const message = this.redact((err as Error).message);
       const missingToken = /AGENT_TOKEN|tokenEnv|is not set \(API bearer token\)/.test(message) && /is not set/.test(message);
       this.agentState = missingToken ? 'waiting' : 'error';
@@ -293,7 +399,7 @@ export class Supervisor {
     this.agent = null;
     if (!part) return;
     await Promise.all(part.servers.map((s) => s.close().catch(() => undefined)));
-    await closeRuntime(part.runtime);
+    if (part.ownsRuntime) await closeRuntime(part.runtime);
     this.agentState = 'off';
   }
 
@@ -313,6 +419,7 @@ export class Supervisor {
   private async stopAll(): Promise<void> {
     await this.stopWorker();
     await this.stopAgent();
+    await this.stopMail();
   }
 }
 

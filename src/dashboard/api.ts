@@ -38,7 +38,7 @@ export class ApiError extends Error {
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+$/;
 const DEFAULT_TOKEN_ENV = 'UNBURDENED_AGENT_TOKEN';
 /** Top-level config sections the Sorting and AI features pages may change. */
-const EDITABLE_SECTIONS = ['labels', 'rules', 'filing', 'autoArchive', 'summaries', 'reminders', 'autoDrafts', 'priority', 'briefing', 'followUps', 'worker', 'timezone'] as const;
+const EDITABLE_SECTIONS = ['labels', 'rules', 'filing', 'autoArchive', 'summaries', 'reminders', 'autoDrafts', 'priority', 'briefing', 'followUps', 'worker', 'timezone', 'inbox', 'snooze'] as const;
 
 function isObj(v: unknown): v is Record<string, any> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);

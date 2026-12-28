@@ -25,13 +25,14 @@ import {
   sessionCookie,
 } from './auth.ts';
 import type { Supervisor } from './supervisor.ts';
+import { handleMailRoute, handlePixel, type MailRouteDeps } from '../inbox/routes.ts';
 
 export const STATIC_DIR = fileURLToPath(new URL('./static/', import.meta.url));
 const MAX_BODY_BYTES = 512 * 1024;
 
 const SECURITY_HEADERS: Record<string, string> = {
   'Content-Security-Policy':
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-src 'self'; worker-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
@@ -136,6 +137,18 @@ export async function startDashboard(opts: DashboardOptions): Promise<DashboardH
   const secureCookies = opts.secureCookies === true;
   const log = opts.log ?? (() => undefined);
 
+  const mailDeps = (): MailRouteDeps => ({
+    inbox: sup.inbox,
+    reason: sup.inboxReason,
+    sendJson,
+    send,
+    readJson,
+    securityHeaders: SECURITY_HEADERS,
+    redact: (t) => sup.redact(t),
+    log,
+    isHttpError: (err) => err instanceof HttpError,
+  });
+
   const serveFile = (res: ServerResponse, name: string, extra: Record<string, string> = {}): void => {
     const f = files.get(name);
     if (!f) return sendJson(res, 404, { error: 'Not found.' });
@@ -145,8 +158,10 @@ export async function startDashboard(opts: DashboardOptions): Promise<DashboardH
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = (req.method ?? 'GET').toUpperCase();
     let path: string;
+    let url: URL;
     try {
-      path = new URL(req.url ?? '/', 'http://dashboard.invalid').pathname;
+      url = new URL(req.url ?? '/', 'http://dashboard.invalid');
+      path = url.pathname;
     } catch {
       return sendJson(res, 400, { error: 'Bad request.' });
     }
@@ -166,6 +181,10 @@ export async function startDashboard(opts: DashboardOptions): Promise<DashboardH
       return serveFile(res, name);
     }
     if (path === '/favicon.ico' && isRead) return serveFile(res, 'favicon.svg');
+    // The inbox's service worker must be served from the root to control the app page.
+    if (path === '/sw.js' && isRead) return serveFile(res, 'sw.js', { 'Service-Worker-Allowed': '/' });
+    // Open-tracking pixel: public, 404 unless the owner set up tracking.
+    if (path.startsWith('/t/') && handlePixel(req, res, method, path, mailDeps())) return;
     if (path === '/login' && isRead) {
       if (signedIn) return send(res, 303, '', 'text/plain; charset=utf-8', { Location: '/' });
       return serveFile(res, 'login.html', { 'Cache-Control': 'no-store' });
@@ -212,6 +231,8 @@ export async function startDashboard(opts: DashboardOptions): Promise<DashboardH
 
     if (isRead && (path === '/' || path === '/index.html')) return serveFile(res, 'app.html', { 'Cache-Control': 'no-store' });
     if (!path.startsWith('/api/')) return sendJson(res, 404, { error: 'Not found.' });
+
+    if (path.startsWith('/api/mail/') && (await handleMailRoute(req, res, method, url, mailDeps()))) return;
 
     const route = `${method} ${path}`;
     const host = typeof req.headers.host === 'string' ? req.headers.host : null;
