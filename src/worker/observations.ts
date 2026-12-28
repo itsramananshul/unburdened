@@ -1,11 +1,15 @@
 // Reactions to email states observed during sync: snooze folder moves, replies and
 // opt-outs for follow-ups, and the auto-archive correction (user moved back to Inbox).
+// Also: filing corrections (owner took a filed email back out) and reminder cancellations
+// (owner replied) and opt-outs (owner removed the reminder keyword).
 
 import type { EmailMirrorRow } from '../store/store.ts';
 import { sameStringSet } from './apply.ts';
 import type { WorkerContext } from './context.ts';
 import { appliedArchiveChanges, hasArchiveCorrection } from './autopilot-util.ts';
+import { observeFilingState } from './filing.ts';
 import { observeFollowUpState } from './followup.ts';
+import { observeReminderState } from './reminders.ts';
 import { observeSnoozeState, type SnoozeFolders } from './snooze.ts';
 
 export interface AutopilotObs {
@@ -19,12 +23,15 @@ export interface ObservedState {
   subject: string | null;
   keywords: string[];
   mailboxIds: string[];
+  receivedAt?: string | null;
 }
 
 export function observeAutopilot(ctx: WorkerContext, meta: ObservedState, prev: EmailMirrorRow | null, obs: AutopilotObs): { archiveCorrections: number } {
   const out = { archiveCorrections: 0 };
   if (obs.folders) observeSnoozeState(ctx, meta, obs.folders);
   if (ctx.config.followUps.enabled) observeFollowUpState(ctx, meta, prev ? prev.keywords : null, obs.sentIds);
+  if (ctx.config.reminders.enabled) observeReminderState(ctx, meta, prev ? prev.keywords : null, obs.sentIds);
+  if (ctx.config.filing.enabled && prev && !sameStringSet(prev.mailboxIds, meta.mailboxIds)) observeFilingState(ctx, meta);
 
   if (prev && !sameStringSet(prev.mailboxIds, meta.mailboxIds)) {
     const changes = appliedArchiveChanges(ctx.store, meta.emailId);

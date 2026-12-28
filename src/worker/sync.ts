@@ -133,7 +133,7 @@ export class SyncEngine {
   private async buildAutopilotObs(): Promise<AutopilotObs> {
     const { config } = this.ctx;
     const folders = config.snooze.enabled ? await ensureSnoozeFolders(this.ctx) : null;
-    const sentIds = config.followUps.enabled ? await sentMailboxIds(this.ctx) : new Set<string>();
+    const sentIds = config.followUps.enabled || config.reminders.enabled ? await sentMailboxIds(this.ctx) : new Set<string>();
     return { folders, sentIds };
   }
 

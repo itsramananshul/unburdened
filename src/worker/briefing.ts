@@ -33,10 +33,18 @@ interface MirrorItem {
   subject: string | null;
   fromText: string | null;
   at: number;
+  /** Stored one-line summary (summaries feature), when there is one. */
+  summary?: string;
 }
 
 interface ArchivedItem extends MirrorItem {
   ruleId: string;
+}
+
+interface FiledItem extends MirrorItem {
+  ruleId: string;
+  folder: string;
+  action: string;
 }
 
 export interface BriefingData {
@@ -48,6 +56,8 @@ export interface BriefingData {
   deadlines: MirrorItem[];
   labelCounts: Record<string, number>;
   archived: ArchivedItem[];
+  /** Mail filed into folders; only present when filing is enabled. */
+  filed?: FiledItem[];
 }
 
 export function briefingMessageId(localDate: string): string {
@@ -109,6 +119,10 @@ export function gatherBriefingData(ctx: WorkerContext, localDate: string, nowMs:
     const at = mirrorTime(m);
     if (at < windowStart || at > windowEnd) continue;
     const item: MirrorItem = { emailId: m.emailId, subject: m.subject, fromText: m.fromText, at };
+    if (config.summaries.enabled) {
+      const summary = store.getSummary(m.emailId);
+      if (summary) item.summary = summary.summary;
+    }
     const priority = store.getPriority(m.emailId);
     if (priority?.priority === 'important' || m.keywords.includes(importantKw)) important.push(item);
     if (m.keywords.includes(needsReplyKw)) needsReply.push(item);
@@ -133,6 +147,24 @@ export function gatherBriefingData(ctx: WorkerContext, localDate: string, nowMs:
     if (m) a.fromText = m.fromText;
   }
 
+  let filed: FiledItem[] | undefined;
+  if (config.filing.enabled) {
+    filed = [];
+    for (const ev of store.listAuditEvents({ kind: 'filed', limit: 1000 })) {
+      if (ev.createdAt < windowStart || ev.createdAt > windowEnd) continue;
+      const m = ev.emailId ? store.getMirror(ev.emailId) : null;
+      filed.push({
+        emailId: ev.emailId ?? '',
+        subject: ev.subject,
+        fromText: m ? m.fromText : null,
+        at: ev.createdAt,
+        ruleId: typeof ev.detail.ruleId === 'string' ? ev.detail.ruleId : 'unknown',
+        folder: typeof ev.detail.folder === 'string' ? ev.detail.folder : '',
+        action: typeof ev.detail.action === 'string' ? ev.detail.action : 'move',
+      });
+    }
+  }
+
   const byNewest = (a: MirrorItem, b: MirrorItem): number => b.at - a.at;
   const max = config.briefing.maxItems;
   important.sort(byNewest);
@@ -148,6 +180,7 @@ export function gatherBriefingData(ctx: WorkerContext, localDate: string, nowMs:
     deadlines: deadlines.slice(0, max),
     labelCounts,
     archived: archived.slice(0, max),
+    ...(filed ? { filed: filed.sort(byNewest).slice(0, max) } : {}),
   };
 }
 
@@ -155,7 +188,18 @@ function describeItem(item: MirrorItem): string {
   // Subjects and senders are untrusted too: quoted, single-line, with links and HTML removed.
   const subject = plainLine(sanitizeBriefingText(item.subject ?? ''), 120) || '(no subject)';
   const from = plainLine(sanitizeBriefingText(item.fromText ?? ''), 80) || 'unknown sender';
-  return `"${subject}" from ${from}`;
+  const summary = item.summary ? plainLine(sanitizeBriefingText(item.summary), 160) : '';
+  return summary ? `"${subject}" from ${from}. Summary: ${summary}` : `"${subject}" from ${from}`;
+}
+
+function renderFiled(lines: string[], data: BriefingData, colon: string): void {
+  if (!data.filed) return;
+  lines.push('', `Filed into folders (${data.filed.length})${colon}`);
+  for (const f of data.filed) {
+    const how = f.action === 'copy' ? 'copied to' : 'moved to';
+    lines.push(`- ${describeItem(f)} (${how} ${plainLine(f.folder, 80)}, rule ${plainLine(f.ruleId, 60)})`);
+  }
+  if (data.filed.length === 0) lines.push('- (none)');
 }
 
 function renderActivity(data: BriefingData): string {
@@ -176,6 +220,7 @@ function renderActivity(data: BriefingData): string {
   lines.push('', `Auto-archived (${data.archived.length}):`);
   for (const a of data.archived) lines.push(`- ${describeItem(a)} (rule ${plainLine(a.ruleId, 60)})`);
   if (data.archived.length === 0) lines.push('- (none)');
+  renderFiled(lines, data, ':');
   return lines.join('\n');
 }
 
@@ -197,6 +242,7 @@ function renderContent(data: BriefingData, summary: string): string {
   lines.push('', `Auto-archived (${data.archived.length})`);
   for (const a of data.archived) lines.push(`- ${describeItem(a)} (rule ${plainLine(a.ruleId, 60)})`);
   if (data.archived.length === 0) lines.push('- (none)');
+  renderFiled(lines, data, '');
   return lines.join('\n').trimEnd() + '\n';
 }
 

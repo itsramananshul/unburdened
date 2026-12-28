@@ -49,6 +49,9 @@ export function explainEmail(store: Store, config: AppConfig, emailId: string): 
   const auditEvents = store.listAuditEvents({ emailId, limit: 200 }).reverse();
   const snoozes = store.listSnoozes({ emailId, limit: 50 });
   const followUps = store.listFollowUps({ emailId, limit: 50 });
+  const summary = store.getSummary(emailId);
+  const reminders = store.listReminders({ emailId, limit: 50 });
+  const autoDraft = store.getAutoDraftBySource(emailId) ?? store.getAutoDraftByDraftEmail(emailId);
   const followUpOptout =
     store.listFollowUpOptouts().find((o) => o.emailId === emailId || (mirror !== null && mirror.threadId !== null && o.threadId === mirror.threadId)) ?? null;
 
@@ -63,7 +66,10 @@ export function explainEmail(store: Store, config: AppConfig, emailId: string): 
     auditEvents.length === 0 &&
     snoozes.length === 0 &&
     followUps.length === 0 &&
-    followUpOptout === null
+    followUpOptout === null &&
+    summary === null &&
+    reminders.length === 0 &&
+    autoDraft === null
   ) {
     return `No local information about email ${emailId}. It may not have been seen by this worker yet (run backfill or sync first).`;
   }
@@ -82,6 +88,7 @@ export function explainEmail(store: Store, config: AppConfig, emailId: string): 
     lines.push(`  Last observed mailbox ids: ${mirror.mailboxIds.join(', ') || '(none)'}`);
     lines.push(`  Content hash: ${mirror.contentHash || '(not classified yet)'}`);
   }
+  if (summary) lines.push(`  Summary: ${summary.summary}`);
 
   if (decision) {
     lines.push('');
@@ -189,6 +196,14 @@ export function explainEmail(store: Store, config: AppConfig, emailId: string): 
         lines.push(`    archive: ${describeReason(c.reason)}`);
       } else if (c.op === 'snooze') {
         lines.push(`    snooze: ${describeReason(c.reason)}`);
+      } else if (c.op === 'file') {
+        lines.push(`    filing: rule=${String(c.reason.ruleId)} action=${String(c.reason.action)} folder=${String(c.reason.folder)}`);
+      } else if (c.op === 'reminder') {
+        lines.push(`    reminder: needs a reply, due ${String(c.reason.dueAt)}`);
+      } else if (c.op === 'draft') {
+        lines.push(`    reply draft for email ${String(c.reason.sourceEmailId)} to ${String(c.reason.to)} (saved only, never sent)`);
+      } else if (c.op === 'file-undo' || c.op === 'reminder-undo' || c.op === 'draft-undo') {
+        lines.push(`    undo of: ${describeReason(c.reason)}`);
       } else {
         lines.push(`    follow-up: ${describeReason(c.reason)}`);
       }
@@ -226,6 +241,21 @@ export function explainEmail(store: Store, config: AppConfig, emailId: string): 
         `  #${f.id} status=${f.status} asks=${f.asks ? 'yes' : 'no'} dueAt=${new Date(f.dueAt).toISOString()}${f.toText ? ` to=${f.toText}` : ''}${f.reason ? ` reason="${oneLine(f.reason, 160)}"` : ''}`,
       );
     }
+  }
+  if (reminders.length > 0) {
+    lines.push('');
+    lines.push('Reply reminders:');
+    for (const r of reminders) {
+      lines.push(`  #${r.id} status=${r.status} dueAt=${new Date(r.dueAt).toISOString()}${r.firedAt !== null ? ` firedAt=${new Date(r.firedAt).toISOString()}` : ''}`);
+    }
+  }
+  if (autoDraft) {
+    lines.push('');
+    lines.push(
+      autoDraft.sourceEmailId === emailId
+        ? `Reply draft: status=${autoDraft.status}${autoDraft.draftEmailId ? ` draft=${autoDraft.draftEmailId}` : ''} to=${autoDraft.toText} run=${autoDraft.runId ?? '-'} (never sent by Unburdened)`
+        : `This is an automatic reply draft for email ${autoDraft.sourceEmailId} (status=${autoDraft.status}, run=${autoDraft.runId ?? '-'}); Unburdened never sends it.`,
+    );
   }
   if (followUpOptout !== null) {
     lines.push('');

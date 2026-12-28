@@ -6,15 +6,19 @@
 // else on the email (existing labels, flags, other mailboxes) is untouched, and mailboxes
 // are never deleted. For labels the current keywords and memberships must match
 // the recorded post-run snapshot, even if the user only changed an unrelated flag.
+// A filing is undone like an archive (back to Inbox for a move, out of the folder), a reminder
+// by removing the keywords and Inbox membership it added, and an automatic reply draft by
+// destroying that draft, only if it is still the unchanged draft the worker saved.
 
-import type { RunStatus } from '../store/store.ts';
+import type { ChangeRow, RunStatus } from '../store/store.ts';
+import { DRAFT_KEYWORD } from './autopilot-util.ts';
 import { labelsFromKeywords, mirrorFromMeta, sameStringSet } from './apply.ts';
 import type { WorkerContext } from './context.ts';
 
 export interface UndoSkip {
   emailId: string;
   changeId: number;
-  reason: 'email-gone' | 'changed-since' | 'nothing-added';
+  reason: 'email-gone' | 'changed-since' | 'nothing-added' | 'not-supported';
   detail?: string;
 }
 
@@ -41,7 +45,7 @@ export async function undoRun(ctx: WorkerContext, targetRunId: number): Promise<
   if (target.kind === 'undo') throw new Error(`run ${targetRunId} is an undo run and cannot be undone`);
   if (target.dryRun) throw new Error(`run ${targetRunId} was a dry run; nothing was changed on the server`);
 
-  const all = store.listChangesByRun(targetRunId).filter((c) => c.op === 'label' || c.op === 'archive');
+  const all = store.listChangesByRun(targetRunId).filter((c) => UNDOABLE_OPS.has(c.op));
   const applied = all.filter((c) => c.status === 'applied');
   const alreadyUndone = all.filter((c) => c.status === 'undone').length;
   if (applied.length === 0) {
@@ -61,12 +65,18 @@ export async function undoRun(ctx: WorkerContext, targetRunId: number): Promise<
 
   try {
     for (const change of applied) {
+      if (change.op === 'draft') {
+        await undoDraft(ctx, change, undoRunId, targetRunId, result);
+        continue;
+      }
       const meta = (await mail.getEmailMeta([change.emailId])).get(change.emailId);
       if (!meta) {
         result.skipped.push({ emailId: change.emailId, changeId: change.id, reason: 'email-gone' });
         continue;
       }
-      const isArchive = change.op === 'archive';
+      // Archive, filing and reminder changes also restore what they removed and are not
+      // blocked by unrelated edits (the owner reading or flagging the email).
+      const isArchive = change.op === 'archive' || change.op === 'file' || change.op === 'reminder';
       const removedKeywords = [...change.addedKeywords];
       const removedMailboxIds = [...change.addedMailboxIds];
       // An archive change also removed the email from its previous mailbox (Inbox); undo
@@ -102,11 +112,15 @@ export async function undoRun(ctx: WorkerContext, targetRunId: number): Promise<
       const toAddMailboxIds = restoredMailboxIds.filter((m) => !curMb.has(m));
       const afterKeywords = [...new Set([...meta.keywords.filter((k) => !removedKeywords.includes(k)), ...toAddKeywords])];
       const afterMailboxIds = [...new Set([...meta.mailboxIds.filter((m) => !removedMailboxIds.includes(m)), ...toAddMailboxIds])];
+      if (afterMailboxIds.length === 0) {
+        result.skipped.push({ emailId: change.emailId, changeId: change.id, reason: 'changed-since', detail: 'undo would leave the email in no mailbox' });
+        continue;
+      }
 
       const undoRowId = store.insertPendingChange({
         runId: undoRunId,
         emailId: change.emailId,
-        op: isArchive ? 'archive-undo' : 'undo',
+        op: change.op === 'archive' ? 'archive-undo' : change.op === 'file' ? 'file-undo' : change.op === 'reminder' ? 'reminder-undo' : 'undo',
         beforeKeywords: meta.keywords,
         beforeMailboxIds: meta.mailboxIds,
         afterKeywords,
@@ -193,4 +207,68 @@ export async function undoRun(ctx: WorkerContext, targetRunId: number): Promise<
     }
     throw err;
   }
+}
+
+const UNDOABLE_OPS = new Set<string>(['label', 'archive', 'file', 'reminder', 'draft']);
+
+/**
+ * Undo an automatic reply draft: destroy it, but only while it is still the unchanged draft
+ * the worker saved (same content, still a draft). A draft the owner edited, or one that was
+ * sent, is left alone. This is the only deletion the worker ever makes.
+ */
+async function undoDraft(ctx: WorkerContext, change: ChangeRow, undoRunId: number, targetRunId: number, result: UndoResult): Promise<void> {
+  const { store, mail } = ctx;
+  const draftRow = store.getAutoDraftByDraftEmail(change.emailId);
+  const meta = (await mail.getEmailMeta([change.emailId])).get(change.emailId);
+  if (!meta) {
+    result.skipped.push({ emailId: change.emailId, changeId: change.id, reason: 'email-gone' });
+    return;
+  }
+  const blobId = typeof change.reason.blobId === 'string' ? change.reason.blobId : null;
+  if (!meta.keywords.includes(DRAFT_KEYWORD) || (blobId !== null && meta.blobId !== blobId)) {
+    result.skipped.push({ emailId: change.emailId, changeId: change.id, reason: 'changed-since', detail: 'the draft was edited or is no longer a draft; left as is' });
+    return;
+  }
+  if (!mail.destroyDraft) {
+    result.skipped.push({ emailId: change.emailId, changeId: change.id, reason: 'not-supported', detail: 'this mail backend cannot remove drafts; delete it by hand' });
+    return;
+  }
+  const undoRowId = store.insertPendingChange({
+    runId: undoRunId,
+    emailId: change.emailId,
+    op: 'draft-undo',
+    beforeKeywords: meta.keywords,
+    beforeMailboxIds: meta.mailboxIds,
+    afterKeywords: [],
+    afterMailboxIds: [],
+    addedLabels: [],
+    reason: { source: 'undo', undoOf: targetRunId, revertsChangeId: change.id, destroyedDraft: change.emailId, blobId: meta.blobId },
+    now: ctx.now(),
+  });
+  try {
+    await mail.destroyDraft(change.emailId);
+  } catch (err) {
+    const message = (err as Error).message;
+    store.markChangeStatus(undoRowId, 'failed', message);
+    result.failed.push({ emailId: change.emailId, changeId: change.id, error: message });
+    return;
+  }
+  const still = (await mail.getEmailMeta([change.emailId])).get(change.emailId);
+  if (still) {
+    store.markChangeStatus(undoRowId, 'conflict', 'draft still present after destroy');
+    result.failed.push({ emailId: change.emailId, changeId: change.id, error: 'draft still present after destroy' });
+    return;
+  }
+  store.markChangeApplied(undoRowId, { keywords: [], mailboxIds: [] }, null, ctx.now());
+  store.markChangeUndone(change.id, undoRunId, ctx.now());
+  if (draftRow) store.markAutoDraft(draftRow.id, { status: 'undone', now: ctx.now() });
+  store.deleteMirror(change.emailId);
+  store.addAuditEvent({
+    kind: 'draft-undone',
+    emailId: typeof change.reason.sourceEmailId === 'string' ? change.reason.sourceEmailId : change.emailId,
+    subject: typeof change.reason.subject === 'string' ? change.reason.subject : null,
+    detail: { draftEmailId: change.emailId, undoRunId, undoOf: targetRunId },
+    now: ctx.now(),
+  });
+  result.restored++;
 }

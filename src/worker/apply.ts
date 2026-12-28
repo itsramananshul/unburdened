@@ -250,6 +250,23 @@ export async function recoverPendingChanges(ctx: WorkerContext): Promise<Recover
 
   for (const row of pending) {
     const meta = metas.get(row.emailId);
+    if (!meta && row.op === 'draft-undo') {
+      // The draft was destroyed before the crash: the undo did happen.
+      store.markChangeApplied(row.id, { keywords: [], mailboxIds: [] }, 'recovered after restart', now);
+      const revertsId = typeof row.reason.revertsChangeId === 'number' ? row.reason.revertsChangeId : null;
+      const original = revertsId !== null ? store.getChange(revertsId) : null;
+      if (original && original.status === 'applied') store.markChangeUndone(original.id, row.runId, now);
+      const draftRow = store.getAutoDraftByDraftEmail(row.emailId);
+      if (draftRow) store.markAutoDraft(draftRow.id, { status: 'undone', now });
+      store.deleteMirror(row.emailId);
+      summary.applied++;
+      continue;
+    }
+    if (meta && row.op === 'draft-undo') {
+      store.markChangeStatus(row.id, 'skipped', 'recovered: the draft was never removed');
+      summary.skipped++;
+      continue;
+    }
     if (!meta) {
       store.markChangeStatus(row.id, 'failed', 'recovered: email no longer exists');
       summary.failed++;

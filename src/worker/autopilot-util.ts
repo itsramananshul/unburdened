@@ -5,6 +5,8 @@ import type { AppConfig } from '../config.ts';
 import type { ChangeRow, EmailMirrorRow, Store } from '../store/store.ts';
 
 export const SEEN_KEYWORD = '$seen';
+export const FLAGGED_KEYWORD = '$flagged';
+export const DRAFT_KEYWORD = '$draft';
 
 export function priorityKeyword(config: AppConfig, value: 'important' | 'other'): string {
   return `${config.labels.keywordPrefix}priority/${value}`;
@@ -16,6 +18,10 @@ export function returnedSnoozeKeyword(config: AppConfig): string {
 
 export function followUpKeyword(config: AppConfig): string {
   return `${config.labels.keywordPrefix}follow-up`;
+}
+
+export function reminderKeyword(config: AppConfig): string {
+  return `${config.labels.keywordPrefix}reminder`;
 }
 
 export function labelKeyword(config: AppConfig, labelId: string): string {
@@ -78,4 +84,40 @@ export function iso(ms: number): string {
 
 export function mirrorInMailbox(meta: Pick<EmailMirrorRow, 'mailboxIds'>, mailboxId: string): boolean {
   return meta.mailboxIds.includes(mailboxId);
+}
+
+/**
+ * One plain line from untrusted or model-written text with every link removed: no URLs,
+ * mailto:, www. addresses, markdown links, HTML or control characters.
+ */
+export function plainLineNoLinks(text: string | null | undefined, max: number): string {
+  let s = String(text ?? '');
+  s = s.replace(/\[([^\]]{1,120})\]\(\s*[^)]*\)/g, '$1');
+  s = s.replace(/<\/?[a-z][^>]*>/gi, ' ');
+  s = s.replace(/\b(?:https?|ftp):\/\/[^\s<>"'`]+/gi, ' ');
+  s = s.replace(/\bwww\.[^\s<>"'`]+/gi, ' ');
+  s = s.replace(/\bmailto:[^\s<>"'`]+/gi, ' ');
+  s = s.replace(/[\[\]()]\s*[\[\]()]/g, ' ');
+  return plainLine(s, max);
+}
+
+/** Ids of the daily briefing emails the worker created itself. */
+export function briefingEmailIds(store: Store): Set<string> {
+  const ids = new Set<string>();
+  for (const b of store.listBriefings(1000)) if (b.emailId) ids.add(b.emailId);
+  return ids;
+}
+
+/**
+ * Mail someone else sent to the owner: not a draft, not in Sent or Drafts, and not one of
+ * the worker's own briefing emails. Automatic summaries, reminders and drafts only act on it.
+ */
+export function isIncomingMail(
+  store: Store,
+  email: { id: string; keywords: string[]; mailboxIds: string[] },
+  outgoingMailboxIds: Set<string>,
+): boolean {
+  if (email.keywords.includes(DRAFT_KEYWORD)) return false;
+  if (email.mailboxIds.some((id) => outgoingMailboxIds.has(id))) return false;
+  return !briefingEmailIds(store).has(email.id);
 }

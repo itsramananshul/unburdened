@@ -9,9 +9,14 @@ import { emailContentHash, formatAddress } from '../mail/email.ts';
 import type { JobRow, PriorityRow } from '../store/store.ts';
 import { applyDecision } from './apply.ts';
 import { runAutoArchive, type ArchiveOutcome } from './archive.ts';
+import { isIncomingMail } from './autopilot-util.ts';
 import { ruleHeaderNames, type WorkerContext } from './context.ts';
+import { maybeCreateDraft, type DraftOutcome } from './drafts.ts';
+import { runFiling, type FilingOutcome } from './filing.ts';
 import { evaluateFollowUp, sentMailboxIds, type FollowUpEvalOutcome } from './followup.ts';
 import { applyPriority, type PriorityOutcome } from './priority.ts';
+import { scheduleReminder, type ReminderScheduleOutcome } from './reminders.ts';
+import { summarizeEmail, type SummaryOutcome } from './summaries.ts';
 import { deliverImportantWebhook } from './webhook.ts';
 
 export type ProcessOutcome =
@@ -119,17 +124,44 @@ export async function processJob(ctx: WorkerContext, job: JobRow, runId: number)
   let priorityOutcome: PriorityOutcome | null = null;
   let archiveOutcome: ArchiveOutcome | null = null;
   let followUpOutcome: FollowUpEvalOutcome | null = null;
+  let filingOutcomes: FilingOutcome[] = [];
+  let summaryOutcome: SummaryOutcome | null = null;
+  let reminderOutcome: ReminderScheduleOutcome | null = null;
+  let draftOutcome: DraftOutcome | null = null;
+  // Only present when the feature ran, so decisions without these features look as before.
+  const autoPayload = (): Record<string, unknown> => ({
+    ...(filingOutcomes.length > 0 ? { filing: filingOutcomes } : {}),
+    ...(summaryOutcome ? { summary: summaryOutcome } : {}),
+    ...(reminderOutcome ? { reminder: reminderOutcome } : {}),
+    ...(draftOutcome ? { draft: draftOutcome } : {}),
+  });
   try {
     if (result.status !== 'email-gone') {
       if (config.priority.enabled) {
         priorityOutcome = await applyPriority(ctx, { email, runId, contentHash });
       }
       const acceptedLabels = decision.accepted.map((a) => a.label);
+      const matchedRuleIds = decision.ruleMatches.map((m) => m.ruleId);
+      const needsSent = config.followUps.enabled || config.reminders.enabled || config.autoDrafts.enabled || config.filing.enabled || config.summaries.enabled;
+      const sentIds = needsSent ? await sentMailboxIds(ctx) : new Set<string>();
+      const existingDrafts = needsSent ? await ctx.mailboxes.findByRole('drafts') : null;
+      const outgoing = new Set([...sentIds, ...(existingDrafts ? [existingDrafts.id] : [])]);
+      const incoming = needsSent && isIncomingMail(store, email, outgoing);
+      // Filing runs before auto-archive: a moved email has left Inbox and is not archived too.
+      if (config.filing.enabled && incoming) {
+        filingOutcomes = await runFiling(ctx, {
+          emailId,
+          contentHash,
+          acceptedLabels,
+          matchedRuleIds,
+          priority: priorityOutcome ? priorityOutcome.row : null,
+        });
+      }
       archiveOutcome = await runAutoArchive(ctx, {
         emailId,
         contentHash,
         acceptedLabels,
-        matchedRuleIds: decision.ruleMatches.map((m) => m.ruleId),
+        matchedRuleIds,
         priority: priorityOutcome ? priorityOutcome.row : null,
       });
       if (config.webhook.enabled && priorityOutcome && priorityOutcome.row.priority === 'important') {
@@ -143,8 +175,17 @@ export async function processJob(ctx: WorkerContext, job: JobRow, runId: number)
         });
       }
       if (config.followUps.enabled) {
-        const sentIds = await sentMailboxIds(ctx);
         followUpOutcome = await evaluateFollowUp(ctx, { email, contentHash, sentIds });
+      }
+      if (incoming && config.summaries.enabled) {
+        summaryOutcome = await summarizeEmail(ctx, { email, contentHash });
+      }
+      if (incoming && config.reminders.enabled) {
+        reminderOutcome = scheduleReminder(ctx, { email, acceptedLabels, sentIds });
+      }
+      if (incoming && config.autoDrafts.enabled) {
+        const draftsMailboxId = await ctx.mailboxes.ensureRole('drafts', 'Drafts');
+        draftOutcome = await maybeCreateDraft(ctx, { email, acceptedLabels, sentIds, draftsMailboxId });
       }
     }
   } catch (err) {
@@ -159,6 +200,7 @@ export async function processJob(ctx: WorkerContext, job: JobRow, runId: number)
         priority: priorityOutcome ? priorityRecord(priorityOutcome.row) : null,
         archive: archiveOutcome,
         followUp: followUpOutcome,
+        ...autoPayload(),
         autopilotError: (err as Error).message,
       },
       now: new Date(ctx.now()),
@@ -179,6 +221,7 @@ export async function processJob(ctx: WorkerContext, job: JobRow, runId: number)
         : null,
       archive: archiveOutcome,
       followUp: followUpOutcome,
+      ...autoPayload(),
     },
     now: new Date(ctx.now()),
   });

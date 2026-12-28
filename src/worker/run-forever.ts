@@ -11,6 +11,7 @@ function schedulerLog(s: SchedulerSummary): string | null {
   const parts: string[] = [];
   if (s.snoozesClaimed > 0) parts.push(`snoozes=${s.snoozesReturned + s.snoozesCancelled}/${s.snoozesClaimed}`);
   if (s.followUpsClaimed > 0) parts.push(`followups=${s.followUpsNotified + s.followUpsCancelled}/${s.followUpsClaimed}`);
+  if (s.remindersClaimed > 0) parts.push(`reminders=${s.remindersNotified + s.remindersCancelled}/${s.remindersClaimed}`);
   if (s.briefing !== null) parts.push(`briefing=${s.briefing}`);
   return parts.length > 0 ? `scheduler: ${parts.join(' ')}` : null;
 }

@@ -1,4 +1,4 @@
-// One durable scheduler for snoozes, follow-up reminders and the daily briefing.
+// One durable scheduler for snoozes, follow-up reminders, reply reminders and the daily briefing.
 //
 // Due rows are claimed in a SQLite transaction (status 'firing') before any server call,
 // so a crash can neither lose a reminder nor fire it twice: after a restart, rows left in
@@ -8,7 +8,8 @@
 
 import type { WorkerContext } from './context.ts';
 import { briefingIsDue, briefingTimeToday, nextBriefingWake, runBriefing } from './briefing.ts';
-import { fireFollowUp } from './followup.ts';
+import { fireFollowUp, sentMailboxIds } from './followup.ts';
+import { fireReminder } from './reminders.ts';
 import { fireSnooze } from './snooze.ts';
 import { localDateKey } from './time.ts';
 
@@ -21,6 +22,10 @@ export interface SchedulerSummary {
   followUpsNotified: number;
   followUpsCancelled: number;
   followUpsFailed: number;
+  remindersClaimed: number;
+  remindersNotified: number;
+  remindersCancelled: number;
+  remindersFailed: number;
   briefing: 'created' | 'exists' | 'failed' | null;
 }
 
@@ -34,6 +39,10 @@ export function emptySchedulerSummary(): SchedulerSummary {
     followUpsNotified: 0,
     followUpsCancelled: 0,
     followUpsFailed: 0,
+    remindersClaimed: 0,
+    remindersNotified: 0,
+    remindersCancelled: 0,
+    remindersFailed: 0,
     briefing: null,
   };
 }
@@ -94,6 +103,31 @@ export async function runScheduler(ctx: WorkerContext): Promise<SchedulerSummary
     }
   }
 
+  if (config.reminders.enabled) {
+    const claimed = store.claimDueReminders(now);
+    summary.remindersClaimed = claimed.length;
+    const byId = new Map<number, (typeof claimed)[number]>();
+    for (const r of store.listFiringReminders()) byId.set(r.id, r);
+    for (const r of claimed) byId.set(r.id, r);
+    const rows = [...byId.values()].sort((a, b) => a.dueAt - b.dueAt || a.id - b.id);
+    const sentIds = rows.length > 0 ? await sentMailboxIds(ctx) : new Set<string>();
+    for (const row of rows) {
+      try {
+        const res = await fireReminder(ctx, row, sentIds);
+        if (res === 'notified') summary.remindersNotified++;
+        else summary.remindersCancelled++;
+      } catch (err) {
+        summary.remindersFailed++;
+        try {
+          store.markReminderStatus(row.id, 'pending', ctx.now());
+        } catch {
+          /* ignore */
+        }
+        ctx.log(`scheduler: reminder ${row.id} failed: ${(err as Error).message}`);
+      }
+    }
+  }
+
   if (config.briefing.enabled && briefingIsDue(now, config.briefing, config.timezone)) {
     const localDate = localDateKey(now, config.timezone);
     const existing = store.getBriefing(localDate);
@@ -126,6 +160,11 @@ export function nextAutopilotDue(ctx: WorkerContext): number | null {
     const next = store.nextFollowUpDue();
     if (next !== null) targets.push(next);
     if (store.listFiringFollowUps().length > 0) targets.push(now);
+  }
+  if (config.reminders.enabled) {
+    const next = store.nextReminderDue();
+    if (next !== null) targets.push(next);
+    if (store.listFiringReminders().length > 0) targets.push(now);
   }
   if (config.briefing.enabled) {
     const localDate = localDateKey(now, config.timezone);
