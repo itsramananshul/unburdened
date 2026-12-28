@@ -15,28 +15,39 @@ The engine: a background worker that connects to a mail server and labels incomi
 mail client open. It keeps all of its own state in a local SQLite database and writes results back to the mail
 server as ordinary mail data, so every mail client sees them.
 
-The first part is the labels core: rules-first classification with an optional AI model, backfill with a
-dry-run report, an audit log, undo, and learning from manual corrections.
+The labels core does rules-first classification with an optional AI model, backfill with a dry-run
+report, an audit log, undo, and learning from manual corrections.
+
+The inbox autopilot adds priority, auto-archive, snooze through ordinary mail folders, follow-up
+reminders, a daily briefing email and an optional signed notification webhook, all driven by one
+durable SQLite scheduler. It still only uses standard mail data (mailboxes and keywords) plus
+ordinary emails, so every feature is visible in any mail client. The engine never deletes email
+and never sends email over SMTP; the briefing is created directly in the Inbox through the
+`MailStore` interface.
 
 ## How it works
 
 - **Backend interface.** Every mail-server operation goes through one small interface,
   `MailStore` (`src/backends/mail-store.ts`): list/create mailboxes, query emails, get emails, get
-  changes since a state, set keywords, add/remove mailbox membership, and watch for changes. The
-  worker, jobs, classifier, audit/undo and corrections only use that interface. The JMAP backend
-  lives in `src/backends/jmap/`.
+  changes since a state, set keywords, add/remove mailbox membership, create an email in a mailbox
+  (used by the daily briefing), and watch for changes. The worker, jobs, classifier, audit/undo,
+  autopilot and corrections only use that interface. The JMAP backend lives in `src/backends/jmap/`.
 - **IMAP is planned.** An IMAP backend (for Dovecot, Gmail and others) will be added in
   `src/backends/imap/` and selected in `src/backends/index.ts`; nothing outside `src/backends/` needs
   to change. IMAP is not implemented yet.
-- **Labels.** Each configured label has an id such as `career/interviews` and is stored as a JMAP
-  keyword `$ai/career/interviews`. By default the email is also added to a real mailbox mirroring the
-  label hierarchy, e.g. `AI/Career/Interviews` (`apply.mirrorMailboxes`, `apply.mailboxRoot`). Emails
-  may carry several labels. The worker never makes a label exclusive, never removes an email from
-  Inbox or any mailbox it did not add it to, never deletes emails, never deletes mailboxes, and never
-  sends mail.
+- **Labels.** Each configured label has an id such as `career/interviews` and is stored as a keyword
+  `<keywordPrefix><label>`, by default `$label:career/interviews` (`labels.keywordPrefix` defaults
+  to `$label:`; `$ai/` also works if configured). Clients that show keyword tags, such as Bulwark,
+  display these automatically. Mailbox mirroring (`apply.mirrorMailboxes`, default `false`) is
+  optional: when enabled the email is also added to a real mailbox mirroring the label hierarchy,
+  e.g. `AI/Career/Interviews` under `apply.mailboxRoot`. Emails may carry several labels. The
+  worker never makes a label exclusive, never removes an email from Inbox or any mailbox it did not
+  add it to, never deletes emails, never deletes mailboxes, and never sends mail.
 - **Rules first.** Deterministic rules in the config file are evaluated before the model. A rule that
   matches labels the email immediately and always wins over the model for the same label. Matching
-  uses only envelope/header fields (from, to, subject, List-Id, configured headers), never the body.
+  uses only envelope/header fields (from, to, subject, List-Id, configured headers); label rules
+  cannot match the body. Priority and follow-up rules can also match the body, because deciding
+  whether a message is important or asks a question often depends on its text.
 - **Then the model.** Remaining labels are suggested by an OpenAI-compatible chat completions
   endpoint (`ai.baseUrl`, `ai.model`). The model must return strict JSON; unknown labels, labels below
   their confidence threshold, suppressed labels and excess labels are rejected with a recorded
@@ -55,9 +66,59 @@ dry-run report, an audit log, undo, and learning from manual corrections.
 - **Audit and undo.** Every applied change records the email id, previous and new keywords and
   mailbox ids, the reason and the run id. `undo <run-id>` removes exactly the keywords and mailbox
   memberships that run added, skips emails the user changed since, and never deletes mailboxes.
-- **Corrections.** When the user removes or adds one of our labels (`$ai/...`) by hand, the next sync
-  detects it from `Email/changes`, stores it, and passes recent corrections to the model as few-shot
-  examples. A label the user removed from an email is never added back to that email.
+- **Corrections.** When the user removes or adds one of our labels (`$label:...`) by hand, the next
+  sync detects it from `Email/changes`, stores it, and passes recent corrections to the model as
+  few-shot examples. A label the user removed from an email is never added back to that email.
+- **Priority** (off unless a `priority` section is configured). Each email is classified
+  `important` or `other`: rules first, then the model with a confidence threshold (`priority.rules`
+  may match `body`, and each rule carries a short `reason`). The reason is stored locally and shown
+  by `explain` under `Why:`. Important mail gets the keyword `$label:priority/important` (from the
+  configured prefix); "other" is stored locally and never gets a keyword, so tags are not stamped
+  on every message. With `priority.mailbox: true` important mail is also added to an `AI/Important`
+  mailbox (default off). Priority uses the same untrusted-data prompt fencing as labels.
+- **Auto-archive** (off by default). Rules in `autoArchive.rules` choose labels and/or top-level
+  rule ids whose mail should be archived. Every rule needs `"approved": true` to act; an unapproved
+  rule only logs and audits what it would archive. Archiving adds the Archive mailbox (role
+  `archive`, created if missing) and removes the email from Inbox only; it never deletes anything
+  and leaves other mailbox memberships and labels alone. Each archive is audited and is a run that
+  `undo <run-id>` can restore to Inbox. The engine never auto-archives an email marked important,
+  and never auto-archives an email the user moved back to Inbox after the engine archived it; that
+  move is recorded as a correction (`archive-correction`).
+- **Snooze through folders** (off by default). When enabled the worker makes sure the configured
+  folders exist, by default `Snoozed/Later Today`, `Snoozed/Tomorrow`, `Snoozed/This Weekend`,
+  `Snoozed/Next Week` and `Snoozed/Next Month` (`snooze.parent`, `snooze.options`, `timezone`). When
+  the user moves an email into one of them in any mail client, sync records the wake time in SQLite.
+  At that time the scheduler puts the email back in Inbox, removes it from the Snoozed folder,
+  removes `$seen` so it shows as unread, and adds the keyword `$label:snoozed`. Moving the email out
+  of the snooze folder before the wake time cancels the snooze. Snoozes survive restarts.
+- **Follow-up reminders** (off by default). Watches the Sent mailbox (role `sent`). When a sent
+  email asks a question or makes a request (rules in `followUps.rules`, which may match `body`, then
+  the model with a confidence threshold), and no reply arrives in the same thread within
+  `followUps.businessDays` business days (default 3, counted in `timezone`), the original sent email
+  is put back in front of the user: it is added to Inbox and gets the keyword `$label:follow-up`.
+  A reply in the thread cancels the reminder first. Removing `$label:follow-up` from a thread opts
+  that thread out of reminders. Every evaluation is audited.
+- **Daily briefing** (off by default). At the configured local time (`briefing.time` in `timezone`)
+  the worker builds a short summary of the last 24 hours, using the model: important emails, what
+  needs a reply, upcoming deadlines found in mail, counts per label and what was auto-archived. It
+  is delivered as an ordinary email created directly in Inbox through `MailStore` (never SMTP)
+  from `briefing.from` to `briefing.to`. There is at most one briefing per local date, tracked in
+  SQLite and by a deterministic `Message-ID` (`<briefing-YYYY-MM-DD@unburdened.invalid>`) plus an
+  `X-Unburdened-Briefing` header; a briefing email that exists on the server without a local row is
+  adopted instead of duplicated. Quoted subjects and senders, and the model's summary, are treated
+  as untrusted: HTML and links are stripped and subjects are shown as plain quoted text, so the
+  briefing never carries links or instructions from email as if they were the engine's own words.
+- **Notification webhook** (optional, off by default). For important emails, when `webhook.enabled`
+  is true, the worker POSTs a small JSON payload to `webhook.url`: `from`, `subject`, `labels` and
+  `reason` only. The email body is never included. The request is signed with HMAC-SHA256 over the
+  exact request body using the secret read from the environment variable named by
+  `webhook.secretEnv` (default `UNBURDENED_WEBHOOK_SECRET`); the signature header is
+  `X-Unburdened-Signature: sha256=<hex>`. Deliveries are recorded in SQLite so the same email
+  content is not sent twice, and failures are audited without failing classification.
+- **Scheduler.** One durable scheduler in SQLite drives snoozes, follow-ups and briefings. Due work
+  is claimed in the database (status `firing`) before anything touches the mail server, the actions
+  are idempotent, and interrupted work is recovered on the next cycle, so a crash or restart
+  neither loses nor double-fires anything.
 
 ## Requirements
 
@@ -76,13 +137,20 @@ cp config.example.json unburdened.config.json
 export UNBURDENED_JMAP_USER='worker@example.com'
 export UNBURDENED_JMAP_PASS='...'              # or use bearer auth, see below
 export UNBURDENED_API_KEY='...'                # only if ai.apiKeyEnv names it
+export UNBURDENED_WEBHOOK_SECRET='...'         # only if webhook.enabled; pick your own env var name
 node src/cli.ts check-config
 node src/cli.ts sync --once                 # first run mirrors existing mail, labels nothing
 node src/cli.ts backfill --dry-run          # report only, changes nothing
 node src/cli.ts backfill                    # label older mail; prints the run id
-node src/cli.ts undo 2                      # optional: undo everything run 2 added
+node src/cli.ts undo 2                      # optional: undo everything run 2 added (or an archive run)
+node src/cli.ts archive-rules               # show what each auto-archive rule would archive
+node src/cli.ts briefing --now --dry-run    # preview today's briefing without creating it
 node src/cli.ts sync                        # run the worker until Ctrl+C
 ```
+
+The autopilot sections in `config.example.json` (`priority`, `autoArchive`, `snooze`, `followUps`,
+`briefing`, `webhook`) are examples with made-up `example.com`/`example.org` values. Auto-archive
+rules only act when they have `"approved": true`; remove or disable sections you do not want.
 
 `config.example.json` is committed; `unburdened.config.json` and the SQLite database are git-ignored.
 
@@ -98,12 +166,19 @@ Top-level sections:
 | --- | --- |
 | `jmap` | Mail server URL and auth. `baseUrl`, `auth` (`{ "type": "basic", "userEnv": "...", "passEnv": "..." }` or `{ "type": "bearer", "tokenEnv": "..." }`), optional `accountId`, `requestTimeoutMs` (20000), `reconcileIntervalMs` (300000), `reconnectMinMs` (1000), `reconnectMaxMs` (30000). |
 | `ai` | Model endpoint. `provider` is `"openai-compatible"` (or `"fake"`, for tests only). `baseUrl`, `model`, `apiKeyEnv` (name of the env var holding the API key, default `UNBURDENED_API_KEY`; `null` sends no `Authorization` header, e.g. for a local Ollama at `http://localhost:11434/v1`), optional `allowedBaseUrls` and `allowedModelPrefixes` allow-lists, `promptVersion`, `maxBodyChars` (4000), `timeoutMs` (60000), `temperature` (0), `maxTokens`, `responseFormat` (true). |
-| `labels` | `keywordPrefix` (e.g. `"$ai/"`), `defaultMinConfidence`, `maxLabelsPerEmail`, hierarchical `categories` (`id`, `name`, `description`, optional `minConfidence`, `children`) and cross-cutting `crossCutting` labels. A child's label id is `parent/child`, e.g. `career/interviews`. |
-| `rules` | Deterministic rules: `{ "id", "labels": [...], "match": { "from" | "to" | "subject" | "listId" | "header": { "name", "value" } }, "note" }`. Matchers are a plain string (case-insensitive substring), or `{ "contains": "..." }`, `{ "equals": "..." }` (trimmed, case-insensitive), `{ "regex": "...", "flags": "i" }` (flags default to `i`). `header` may be one object or a list; `match.body` is not allowed. |
-| `apply` | `mirrorMailboxes` (default true) and `mailboxRoot` (default `"AI"`). |
+| `labels` | `keywordPrefix` (default `"$label:"`; `"$ai/"` also works), `defaultMinConfidence`, `maxLabelsPerEmail`, hierarchical `categories` (`id`, `name`, `description`, optional `minConfidence`, `children`) and cross-cutting `crossCutting` labels. A child's label id is `parent/child`, e.g. `career/interviews`. Engine keywords use the prefix: labels are `$label:<id>`, priority is `$label:priority/important`, a snooze that has come back is `$label:snoozed`, and a follow-up reminder is `$label:follow-up`. |
+| `rules` | Deterministic label rules: `{ "id", "labels": [...], "match": { "from" | "to" | "subject" | "listId" | "header": { "name", "value" } }, "note" }`. Matchers are a plain string (case-insensitive substring), or `{ "contains": "..." }`, `{ "equals": "..." }` (trimmed, case-insensitive), `{ "regex": "...", "flags": "i" }` (flags default to `i`). `header` may be one object or a list; `match.body` is not allowed in label rules. |
+| `apply` | `mirrorMailboxes` (default false) and `mailboxRoot` (default `"AI"`). |
 | `worker` | `dbPath` (default `unburdened.db`), `maxAttempts` (3), `retryBaseMs` (1000), `retryMaxMs` (60000). |
 | `backfill` | `batchSize` (20), `reportDir` (default `reports`), `sampleSize` (5), `defaultLimit`. |
 | `corrections` | `fewShotLimit` (8), how many recent corrections are passed to the model. |
+| `timezone` | IANA timezone name used for snooze wake times, follow-up business days and the daily briefing (default `"UTC"`, e.g. `"Europe/London"`). |
+| `priority` | `enabled` (default true when the section is present), `minConfidence` (default `labels.defaultMinConfidence`), `mailbox` (default false; add important mail to `AI/Important`), `rules`: `{ "id", "priority": "important" \| "other", "match": { ... }, "reason" }`. Rules may match `body`. |
+| `autoArchive` | `enabled` (default true when the section is present), `rules`: `{ "id", "approved", "labels": [...], "rules": [...], "note" }` naming at least one label or top-level rule id. Only `approved: true` rules archive; others log what they would do. |
+| `snooze` | `enabled`, `parent` (default `"Snoozed"`), `options`: `{ "id", "name", "kind": "today" \| "tomorrow" \| "this-weekend" \| "next-week" \| "next-month", "time": "HH:MM", "afterMinutes" }`. Without `options` the five default folders are used: Later Today (17:00, +60 min if past), Tomorrow (08:00), This Weekend (09:00), Next Week (08:00), Next Month (08:00). |
+| `followUps` | `enabled`, `businessDays` (default 3), `minConfidence` (default `labels.defaultMinConfidence`), `rules`: `{ "id", "asks": true \| false, "match": { ... }, "reason" }`. Rules may match `body`. |
+| `briefing` | `enabled`, `time` (default `"08:00"` local), `from` and `to` email addresses (required when enabled), `needsReplyLabel` (default `"needs-reply"`), `deadlineLabel` (default `"deadline"`), `maxItems` (default 10). |
+| `webhook` | `enabled` (default false), `url` (http/https, no credentials in the URL), `secretEnv` (default `"UNBURDENED_WEBHOOK_SECRET"`), `timeoutMs` (default 5000). |
 
 AI allow-lists are optional. When `ai.allowedBaseUrls` or `ai.allowedModelPrefixes` are set,
 `check-config` and startup refuse any `ai.baseUrl` / `ai.model` outside them.
@@ -118,6 +193,7 @@ never printed, logged or stored.
 | `UNBURDENED_CONFIG` | Optional path to the config file (default `./unburdened.config.json`). `--config <path>` overrides it. |
 | Names in `jmap.auth` (example: `UNBURDENED_JMAP_USER`, `UNBURDENED_JMAP_PASS`, or `UNBURDENED_JMAP_TOKEN` for bearer auth) | Always required. |
 | Name in `ai.apiKeyEnv` (default `UNBURDENED_API_KEY`) | Required for `openai-compatible` unless `ai.apiKeyEnv` is `null`. |
+| Name in `webhook.secretEnv` (default `UNBURDENED_WEBHOOK_SECRET`) | Required when `webhook.enabled` is true. Used to compute the `X-Unburdened-Signature: sha256=<hex>` HMAC header over the exact POST body. |
 
 `check-config` reports whether each required variable is set, without showing values.
 
@@ -130,10 +206,14 @@ Run with `node src/cli.ts <command>` (or `npm run cli -- <command>`). Global opt
 | --- | --- |
 | `sync [--once]` | Run the worker: push events, incremental sync, periodic reconciliation and job draining. `--once` runs a single cycle and exits. |
 | `backfill [--dry-run] [--since <ISO date>] [--limit <n>]` | Classify older mail in batches, newest first. `--dry-run` writes a JSON report under `backfill.reportDir` with counts per label, samples and planned changes, and changes nothing on the server. `--since` only looks at mail received after that time; `--limit` caps the number of emails. |
-| `undo <run-id>` | Remove exactly the keywords and mailbox memberships a backfill run added. Emails changed by the user since (for example one of the added keywords is gone) are skipped. Never deletes mailboxes. Dry runs and undo runs cannot be undone again. |
-| `runs [--limit <n>]` | List recorded runs (sync, backfill, undo) with kind, status and summary. |
-| `explain <email-id>` | Show the local record for one email: mirror, latest decision, accepted and rejected labels with reasons, stored model outputs, audit log, corrections and suppressed labels. Makes no network calls. |
-| `check-config` | Validate the config file, check the AI allow-lists and report which env vars are set. |
+| `undo <run-id>` | Remove exactly the keywords and mailbox memberships a backfill/label run added, or restore an auto-archive run (email goes back to Inbox and leaves Archive). Emails changed by the user since (for example one of the added keywords is gone) are skipped. Never deletes mailboxes. Dry runs and undo runs cannot be undone again. |
+| `runs [--limit <n>]` | List recorded runs (sync, backfill, undo, archive, snooze, follow-up) with kind, status and summary. |
+| `explain <email-id>` | Show the local record for one email: mirror, latest decision, accepted and rejected labels with reasons, priority and its `Why:` reason, stored model outputs, audit log, corrections, suppressed labels, snoozes and follow-ups. Makes no network calls. |
+| `snoozes [--status <s>] [--limit <n>]` | List snoozed emails with status, option, wake time and folder. Statuses: `pending`, `firing`, `returned`, `cancelled`, `gone`. Local only. |
+| `followups [--status <s>] [--limit <n>]` | List follow-up reminders with status, due time, whether the sent email asks, confidence, recipient and reason. Statuses include `pending`, `notified`, `cancelled-reply`, `cancelled-optout`. Local only. |
+| `briefing --now [--dry-run]` | Build today's daily briefing immediately. `--dry-run` prints the subject and text without creating the email or recording it; without `--dry-run` the briefing email is created in Inbox (or reported as already existing). Requires `--now`. |
+| `archive-rules` | List every auto-archive rule with `[APPROVED]` or `[NOT APPROVED - logs only]` and the emails it would archive, plus emails skipped because they are important, were moved back to Inbox by the user, or are not in Inbox. Local only. |
+| `check-config` | Validate the config file, check the AI allow-lists, report which env vars are set, and summarize whether priority, auto-archive, snooze, follow-ups, briefing and the webhook are enabled. |
 
 ## Backends
 
@@ -163,10 +243,20 @@ temporary databases. Nothing connects to a real mail server or AI endpoint. The 
 changed), a real backfill, a manual correction, a new email classified with that correction, a
 content update, an undo that restores the exact previous state, and a final sync that stays quiet.
 
+The autopilot end-to-end test (`test/autopilot-e2e.test.ts`) uses a fake clock (starting Monday
+07:00 UTC), the fake JMAP server, the fake provider and a fake `fetch`, and runs across two
+simulated restarts. It covers priority keywords and reasons, approved auto-archive plus undo, an
+unapproved archive rule that only logs, the important-mail and moved-back-to-Inbox protections,
+snooze folders (one fires, one is cancelled early), follow-up reminders (one fires, one is
+cancelled by a reply), exactly one daily briefing per local date, and webhook payloads with valid
+HMAC signatures carrying no email body — asserting at the end that nothing was lost or duplicated.
+`test/worker-autopilot.test.ts`, `test/autopilot-cli.test.ts` and `test/time.test.ts` cover the
+individual modules, CLI commands and time helpers.
+
 ## Not built yet
 
-Auto-archive, priority labels, drafts, summaries, reminders, an MCP server and any client UI are
-intentionally left out; the store, worker context and backend interface leave room for them.
+Drafts, an MCP server and any client UI are intentionally left out; the store, worker context and
+backend interface leave room for them.
 
 ## License
 
