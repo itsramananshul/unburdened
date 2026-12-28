@@ -18,7 +18,7 @@
 // from the process environment and never printed.
 
 import { realpathSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ConfigError,
@@ -46,6 +46,9 @@ import { createRuntimeFromConfig } from './agent/runtime.ts';
 import { resolveApiToken } from './api/auth.ts';
 import { startApiServer } from './api/server.ts';
 import { startMcpHttpServer } from './mcp/http.ts';
+import { isBindHost } from './dashboard/config.ts';
+import { SECRETS_FILE_NAME, SecretStore, SecretStoreError, mergeSecretsIntoEnv } from './dashboard/secrets.ts';
+import { serveWithDashboard } from './dashboard/serve.ts';
 
 export const USAGE = `unburdened - background AI mail labeler and inbox autopilot for JMAP mailboxes
 
@@ -65,15 +68,19 @@ Usage:
   unburdened archive-rules                    Show what each auto-archive rule would archive
   unburdened check-config                     Validate the config file and check which env vars are set
   unburdened serve                            Start the agent HTTP API and MCP server (JMAP only), plus the
-                                           background worker when worker.enabled is true
+                                           background worker when worker.enabled is true, and the web
+                                           dashboard when UNBURDENED_ADMIN_PASSWORD and
+                                           UNBURDENED_SECRET_KEY are set
   unburdened agent-api                        Serve the agent HTTP API until Ctrl+C (JMAP only)
   unburdened agent-mcp                        Serve the agent MCP server over HTTP until Ctrl+C (JMAP only)
 
 Global options:
-  --config <path>   Config file (default: $UNBURDENED_CONFIG or ./unburdened.config.json)
+  --config <path>   Config file (default: $UNBURDENED_CONFIG, else <UNBURDENED_DATA_DIR>/config.json when
+                    UNBURDENED_DATA_DIR is set, else ./unburdened.config.json)
   --help            Show this help
 
-Secrets are read only from environment variables named in the config file.`;
+Secrets are read only from environment variables named in the config file, or from the encrypted
+secrets file the dashboard saves in the data dir (UNBURDENED_SECRET_KEY); set variables win.`;
 
 export interface CliIO {
   stdout: (text: string) => void;
@@ -706,7 +713,14 @@ function cmdArchiveRules(configPath: string, args: string[], io: CliIO): number 
 type ServerKind = 'api' | 'mcp';
 
 /** Start the listed servers on one shared runtime, so they see the same pending actions. */
-async function cmdAgentServer(kinds: ServerKind[], configPath: string, args: string[], io: CliIO, withWorker = false): Promise<number> {
+async function cmdAgentServer(
+  kinds: ServerKind[],
+  configPath: string,
+  args: string[],
+  io: CliIO,
+  withWorker = false,
+  opts: { host?: string | null; notice?: string } = {},
+): Promise<number> {
   const flags = parseFlags(args);
   if (flags.error) {
     io.stderr(`error: ${flags.error}\n`);
@@ -733,11 +747,11 @@ async function cmdAgentServer(kinds: ServerKind[], configPath: string, args: str
     for (const { kind, token } of wanted) {
       servers.push(
         kind === 'api'
-          ? await startApiServer({ runtime, token, host: config.api.host, port: config.api.port, maxBodyBytes: config.api.maxBodyBytes })
+          ? await startApiServer({ runtime, token, host: opts.host ?? config.api.host, port: config.api.port, maxBodyBytes: config.api.maxBodyBytes })
           : await startMcpHttpServer({
               runtime,
               token,
-              host: config.mcp.host,
+              host: opts.host ?? config.mcp.host,
               port: config.mcp.port,
               path: config.mcp.path,
               maxBodyBytes: config.mcp.maxBodyBytes,
@@ -757,6 +771,7 @@ async function cmdAgentServer(kinds: ServerKind[], configPath: string, args: str
       worker = startWorker(workerCtx, { onLog: (m) => io.stderr(`[${new Date().toISOString()}] worker: ${m}\n`) });
     }
     for (const server of servers) io.stdout(`${server.url}\n`);
+    if (opts.notice) io.stderr(opts.notice);
     await stopped;
     process.removeListener('SIGINT', onStop);
     process.removeListener('SIGTERM', onStop);
@@ -771,6 +786,69 @@ async function cmdAgentServer(kinds: ServerKind[], configPath: string, args: str
     runtime.store.close();
     await closeMailStore(runtime.mail);
   }
+}
+
+// ---------- serve (with the web dashboard) ----------
+
+/** UNBURDENED_AGENT_HOST: bind address for the agent API and MCP server (Docker sets 0.0.0.0). */
+function agentHostFromEnv(env: EnvMap): string | null {
+  const v = env.UNBURDENED_AGENT_HOST;
+  if (typeof v !== 'string' || v.trim() === '') return null;
+  if (!isBindHost(v.trim())) throw new Error('UNBURDENED_AGENT_HOST must be an IP address or host name');
+  return v.trim();
+}
+
+function openSecrets(dataDir: string, io: CliIO): { store: SecretStore | null; problem: string | null } {
+  const key = io.env.UNBURDENED_SECRET_KEY;
+  if (typeof key !== 'string' || key.length === 0) return { store: null, problem: 'UNBURDENED_SECRET_KEY is not set' };
+  try {
+    return { store: SecretStore.open(join(dataDir, SECRETS_FILE_NAME), key), problem: null };
+  } catch (err) {
+    if (!(err instanceof SecretStoreError)) throw err;
+    io.stderr(`warning: ${err.message}; using environment variables only\n`);
+    return { store: null, problem: err.message };
+  }
+}
+
+/** Other commands also see the secrets the dashboard saved (the real environment wins). */
+function withSavedSecrets(io: CliIO, dataDir: string): CliIO {
+  if (!io.env.UNBURDENED_SECRET_KEY) return io;
+  const { store } = openSecrets(dataDir, io);
+  return store && store.names().length > 0 ? { ...io, env: mergeSecretsIntoEnv(io.env, store) } : io;
+}
+
+async function cmdServe(configPath: string, args: string[], io: CliIO, dataDir: string): Promise<number> {
+  const flags = parseFlags(args);
+  if (flags.error) {
+    io.stderr(`error: ${flags.error}\n`);
+    return 2;
+  }
+  if (flags.positionals.length > 0) {
+    io.stderr(`error: unexpected argument "${flags.positionals[0]}"\n`);
+    return 2;
+  }
+  const agentHost = agentHostFromEnv(io.env);
+  const adminPassword = io.env.UNBURDENED_ADMIN_PASSWORD;
+  const { store, problem } = openSecrets(dataDir, io);
+  const env = mergeSecretsIntoEnv(io.env, store);
+  if (typeof adminPassword !== 'string' || adminPassword.length === 0 || !store) {
+    const why = typeof adminPassword !== 'string' || adminPassword.length === 0 ? 'UNBURDENED_ADMIN_PASSWORD is not set' : problem;
+    return cmdAgentServer(['api', 'mcp'], configPath, args, { ...io, env }, true, {
+      host: agentHost,
+      notice: `dashboard: not started: ${why}\n`,
+    });
+  }
+  return serveWithDashboard({
+    configPath,
+    env: io.env,
+    secrets: store,
+    adminPassword,
+    agentHost,
+    stdout: io.stdout,
+    stderr: io.stderr,
+    ...(io.fetchImpl ? { fetchImpl: io.fetchImpl } : {}),
+    ...(io.stopSignal ? { stopSignal: io.stopSignal } : {}),
+  });
 }
 
 // ---------- entry ----------
@@ -793,14 +871,19 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
       }
     }
     const cwd = io.cwd ?? process.cwd();
-    const chosen = configPath ?? io.env.UNBURDENED_CONFIG ?? 'unburdened.config.json';
+    const dataDirEnv = typeof io.env.UNBURDENED_DATA_DIR === 'string' && io.env.UNBURDENED_DATA_DIR !== '' ? resolve(cwd, io.env.UNBURDENED_DATA_DIR) : null;
+    const chosen = configPath ?? io.env.UNBURDENED_CONFIG ?? (dataDirEnv ? join(dataDirEnv, 'config.json') : 'unburdened.config.json');
     const configFullPath = isAbsolute(chosen) ? chosen : resolve(cwd, chosen);
+    // The data dir holds the encrypted secrets file; it defaults to the config file's folder.
+    const dataDir = dataDirEnv ?? dirname(configFullPath);
     const command = rest[0];
     if (!command || command === 'help' || rest.includes('--help') || rest.includes('-h')) {
       io.stdout(USAGE + '\n');
       return 0;
     }
     const cmdArgs = rest.slice(1);
+    if (command === 'serve') return await cmdServe(configFullPath, cmdArgs, io, dataDir);
+    io = withSavedSecrets(io, dataDir);
     switch (command) {
       case 'check-config':
         return cmdCheckConfig(configFullPath, io);
@@ -822,12 +905,10 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
         return await cmdBriefing(configFullPath, cmdArgs, io);
       case 'archive-rules':
         return cmdArchiveRules(configFullPath, cmdArgs, io);
-      case 'serve':
-        return await cmdAgentServer(['api', 'mcp'], configFullPath, cmdArgs, io, true);
       case 'agent-api':
-        return await cmdAgentServer(['api'], configFullPath, cmdArgs, io);
+        return await cmdAgentServer(['api'], configFullPath, cmdArgs, io, false, { host: agentHostFromEnv(io.env) });
       case 'agent-mcp':
-        return await cmdAgentServer(['mcp'], configFullPath, cmdArgs, io);
+        return await cmdAgentServer(['mcp'], configFullPath, cmdArgs, io, false, { host: agentHostFromEnv(io.env) });
       default:
         io.stderr(`error: unknown command "${command}"\n\n`);
         io.stderr(USAGE + '\n');

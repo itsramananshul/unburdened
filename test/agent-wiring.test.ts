@@ -159,7 +159,8 @@ test('cli: serve starts the API and MCP on one runtime with a shared approval qu
     await done;
   });
   await waitFor(() => out.split('\n').length === 3 || err !== '');
-  assert.equal(err, '');
+  // Without UNBURDENED_ADMIN_PASSWORD the agent runs and the dashboard says why it did not start.
+  assert.equal(err, 'dashboard: not started: UNBURDENED_ADMIN_PASSWORD is not set\n');
   const [api, mcp] = out.split('\n') as [string, string];
   assert.match(api, /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.match(mcp, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
