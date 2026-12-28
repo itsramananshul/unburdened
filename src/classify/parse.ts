@@ -98,6 +98,28 @@ export function parseBriefingOutput(raw: string): BriefingParse {
   return { ok: true, summary: s.replace(/\r\n?/g, '\n').trim().slice(0, 6000) };
 }
 
+export type SummaryParse = { ok: true; summary: string } | { ok: false; error: string };
+
+/** Strict parser for {"summary":"..."} written for one email. */
+export function parseSummaryOutput(raw: string): SummaryParse {
+  const obj = parseBareObject(raw);
+  if (!obj.ok) return obj;
+  const s = obj.value.summary;
+  if (typeof s !== 'string' || s.trim().length === 0) return { ok: false, error: 'summary must be a non-empty string' };
+  return { ok: true, summary: s.slice(0, 2000) };
+}
+
+export type DraftParse = { ok: true; body: string } | { ok: false; error: string };
+
+/** Strict parser for {"body":"..."}: the reply text only, nothing else is read. */
+export function parseDraftOutput(raw: string): DraftParse {
+  const obj = parseBareObject(raw);
+  if (!obj.ok) return obj;
+  const b = obj.value.body;
+  if (typeof b !== 'string' || b.trim().length === 0) return { ok: false, error: 'body must be a non-empty string' };
+  return { ok: true, body: b.replace(/\r\n?/g, '\n').slice(0, 20000) };
+}
+
 function parseBareObject(raw: string): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
   if (typeof raw !== 'string') return { ok: false, error: 'output is not a string' };
   const text = raw.trim();

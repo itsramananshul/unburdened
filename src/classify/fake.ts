@@ -77,6 +77,10 @@ export class FakeProvider implements ClassifierProvider {
       );
     } else if (task === 'briefing') {
       raw = JSON.stringify({ summary: this.briefing });
+    } else if (task === 'summary') {
+      raw = JSON.stringify({ summary: `About: ${req.email.subject || 'no subject'}` });
+    } else if (task === 'draft') {
+      raw = JSON.stringify({ body: `Thanks for your email about "${req.email.subject || 'this'}". I will get back to you soon.` });
     } else {
       const suggestions = new Map<string, { label: string; confidence: number; reason?: string }>();
       for (const rule of this.rules) {

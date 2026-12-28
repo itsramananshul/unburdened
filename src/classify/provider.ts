@@ -9,7 +9,7 @@ import type { ClassificationEmail } from '../mail/email.ts';
 import type { ChatMessage } from './prompt.ts';
 import { FakeProvider } from './fake.ts';
 
-export type ProviderTask = 'labels' | 'priority' | 'followup' | 'briefing';
+export type ProviderTask = 'labels' | 'priority' | 'followup' | 'briefing' | 'summary' | 'draft';
 
 export interface ClassifyRequest {
   /** Which task the messages are for; defaults to "labels". */
