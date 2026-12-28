@@ -10,6 +10,7 @@
 //   briefing --now [--dry-run] build today's daily briefing now (or preview it)
 //   archive-rules              show what each auto-archive rule would archive
 //   check-config               validate config and report which env vars are set
+//   serve                      serve the agent HTTP API and MCP server from one process
 //   agent-api                  serve the agent HTTP API
 //   agent-mcp                  serve the agent MCP server over streamable HTTP
 //
@@ -62,6 +63,7 @@ Usage:
   unburdened briefing --now [--dry-run]       Build today's daily briefing now; --dry-run only prints it
   unburdened archive-rules                    Show what each auto-archive rule would archive
   unburdened check-config                     Validate the config file and check which env vars are set
+  unburdened serve                            Start everything for the agent: HTTP API and MCP server (JMAP only)
   unburdened agent-api                        Serve the agent HTTP API until Ctrl+C (JMAP only)
   unburdened agent-mcp                        Serve the agent MCP server over HTTP until Ctrl+C (JMAP only)
 
@@ -676,9 +678,12 @@ function cmdArchiveRules(configPath: string, args: string[], io: CliIO): number 
   }
 }
 
-// ---------- agent-api / agent-mcp ----------
+// ---------- serve / agent-api / agent-mcp ----------
 
-async function cmdAgentServer(kind: 'api' | 'mcp', configPath: string, args: string[], io: CliIO): Promise<number> {
+type ServerKind = 'api' | 'mcp';
+
+/** Start the listed servers on one shared runtime, so they see the same pending actions. */
+async function cmdAgentServer(kinds: ServerKind[], configPath: string, args: string[], io: CliIO): Promise<number> {
   const flags = parseFlags(args);
   if (flags.error) {
     io.stderr(`error: ${flags.error}\n`);
@@ -693,20 +698,25 @@ async function cmdAgentServer(kind: 'api' | 'mcp', configPath: string, args: str
     io.stderr('error: the agent servers need a JMAP backend; they do not support IMAP yet\n');
     return 1;
   }
-  const token = resolveApiToken(kind === 'api' ? config.api.tokenEnv : config.mcp.tokenEnv, io.env);
+  // Every token is checked before anything is opened.
+  const wanted = kinds.map((kind) => ({ kind, token: resolveApiToken(config[kind].tokenEnv, io.env) }));
   const runtime = createRuntimeFromConfig(config, { env: io.env, ...(io.fetchImpl ? { fetchImpl: io.fetchImpl } : {}) });
+  const servers: { url: string; close: () => Promise<void> }[] = [];
   try {
-    const server =
-      kind === 'api'
-        ? await startApiServer({ runtime, token, host: config.api.host, port: config.api.port, maxBodyBytes: config.api.maxBodyBytes })
-        : await startMcpHttpServer({
-            runtime,
-            token,
-            host: config.mcp.host,
-            port: config.mcp.port,
-            path: config.mcp.path,
-            maxBodyBytes: config.mcp.maxBodyBytes,
-          });
+    for (const { kind, token } of wanted) {
+      servers.push(
+        kind === 'api'
+          ? await startApiServer({ runtime, token, host: config.api.host, port: config.api.port, maxBodyBytes: config.api.maxBodyBytes })
+          : await startMcpHttpServer({
+              runtime,
+              token,
+              host: config.mcp.host,
+              port: config.mcp.port,
+              path: config.mcp.path,
+              maxBodyBytes: config.mcp.maxBodyBytes,
+            }),
+      );
+    }
     let onStop = (): void => {};
     const stopped = new Promise<void>((resolveWait) => {
       onStop = () => resolveWait();
@@ -715,16 +725,18 @@ async function cmdAgentServer(kind: 'api' | 'mcp', configPath: string, args: str
     process.once('SIGTERM', onStop);
     io.stopSignal?.addEventListener('abort', onStop, { once: true });
     if (io.stopSignal?.aborted) onStop();
-    io.stdout(`${server.url}\n`);
+    for (const server of servers) io.stdout(`${server.url}\n`);
     await stopped;
     process.removeListener('SIGINT', onStop);
     process.removeListener('SIGTERM', onStop);
     io.stopSignal?.removeEventListener('abort', onStop);
-    await server.close();
     return 0;
   } finally {
+    // Also reached when the second server cannot start, so the first one is not left listening.
+    await Promise.all(servers.map((server) => server.close()));
     runtime.close();
     runtime.store.close();
+    await closeMailStore(runtime.mail);
   }
 }
 
@@ -777,10 +789,12 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
         return await cmdBriefing(configFullPath, cmdArgs, io);
       case 'archive-rules':
         return cmdArchiveRules(configFullPath, cmdArgs, io);
+      case 'serve':
+        return await cmdAgentServer(['api', 'mcp'], configFullPath, cmdArgs, io);
       case 'agent-api':
-        return await cmdAgentServer('api', configFullPath, cmdArgs, io);
+        return await cmdAgentServer(['api'], configFullPath, cmdArgs, io);
       case 'agent-mcp':
-        return await cmdAgentServer('mcp', configFullPath, cmdArgs, io);
+        return await cmdAgentServer(['mcp'], configFullPath, cmdArgs, io);
       default:
         io.stderr(`error: unknown command "${command}"\n\n`);
         io.stderr(USAGE + '\n');

@@ -130,12 +130,89 @@ for (const command of ['agent-api', 'agent-mcp'] as const) {
   });
 }
 
+async function serveSetup(dir: string) {
+  const raw = rawConfig(dir);
+  const port = await freePort();
+  raw.api = { port, tokenEnv: 'TEST_API_TOKEN' };
+  raw.mcp = { port: 0, tokenEnv: 'TEST_MCP_TOKEN' };
+  const path = join(dir, 'config.json');
+  writeFileSync(path, JSON.stringify(raw), 'utf8');
+  const env = { TEST_JMAP_USER: 'u', TEST_JMAP_PASS: 'p', TEST_API_TOKEN: randomSecret(), TEST_MCP_TOKEN: randomSecret() };
+  return { raw, port, path, env };
+}
+
+test('cli: serve starts the API and MCP on one runtime with a shared approval queue', async (t) => {
+  const dir = makeTempDir('serve-cli');
+  t.after(() => cleanupDir(dir));
+  const { path, env } = await serveSetup(dir);
+  let out = '';
+  let err = '';
+  const stop = new AbortController();
+  const done = runCli(['serve', '--config', path], {
+    env,
+    stdout: (s) => void (out += s),
+    stderr: (s) => void (err += s),
+    stopSignal: stop.signal,
+  });
+  t.after(async () => {
+    stop.abort();
+    await done;
+  });
+  await waitFor(() => out.split('\n').length === 3 || err !== '');
+  assert.equal(err, '');
+  const [api, mcp] = out.split('\n') as [string, string];
+  assert.match(api, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.match(mcp, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+
+  const called = await fetch(mcp, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.TEST_MCP_TOKEN}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'empty_trash', arguments: {} } }),
+  });
+  assert.equal(called.status, 200);
+  assert.match(await called.text(), /pending_approval/);
+
+  const headers = { Authorization: `Bearer ${env.TEST_API_TOKEN}` };
+  const listed = await (await fetch(`${api}/v1/actions`, { headers })).text();
+  assert.match(listed, /empty_trash/);
+  const id = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.exec(listed)![0];
+  const rejected = await fetch(`${api}/v1/actions/${id}/reject`, { method: 'POST', headers });
+  assert.equal(rejected.status, 200);
+  await rejected.arrayBuffer();
+
+  stop.abort();
+  assert.equal(await done, 0, err);
+  await assert.rejects(fetch(api));
+  await assert.rejects(fetch(mcp));
+  assert.equal(out, `${api}\n${mcp}\n`);
+  assert.ok(!out.includes(env.TEST_API_TOKEN) && !out.includes(env.TEST_MCP_TOKEN));
+});
+
+test('cli: serve closes the API again when the MCP server cannot start', async (t) => {
+  const dir = makeTempDir('serve-cli');
+  t.after(() => cleanupDir(dir));
+  const { raw, port, path, env } = await serveSetup(dir);
+  const taken = createServer();
+  await new Promise<void>((resolve) => taken.listen(0, '127.0.0.1', resolve));
+  t.after(() => void taken.close());
+  raw.mcp.port = (taken.address() as AddressInfo).port;
+  writeFileSync(path, JSON.stringify(raw), 'utf8');
+
+  let out = '';
+  let err = '';
+  const code = await runCli(['serve', '--config', path], { env, stdout: (s) => void (out += s), stderr: (s) => void (err += s) });
+  assert.equal(code, 1);
+  assert.equal(out, '');
+  assert.match(err, /EADDRINUSE/);
+  await assert.rejects(fetch(`http://127.0.0.1:${port}`));
+});
+
 test('cli: agent commands name the missing token variable and are listed in the usage', async (t) => {
   const dir = makeTempDir('agent-cli');
   t.after(() => cleanupDir(dir));
   const path = join(dir, 'config.json');
   writeFileSync(path, JSON.stringify(rawConfig(dir)), 'utf8');
-  for (const command of ['agent-api', 'agent-mcp']) {
+  for (const command of ['serve', 'agent-api', 'agent-mcp']) {
     let err = '';
     const code = await runCli([command, '--config', path], { env: {}, stdout: () => {}, stderr: (s) => void (err += s) });
     assert.equal(code, 1);

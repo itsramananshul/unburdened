@@ -198,7 +198,7 @@ never printed, logged or stored.
 | Names in `jmap.auth` (example: `UNBURDENED_JMAP_USER`, `UNBURDENED_JMAP_PASS`, or `UNBURDENED_JMAP_TOKEN` for bearer auth) | Always required. |
 | Name in `ai.apiKeyEnv` (default `UNBURDENED_API_KEY`) | Required for `openai-compatible` unless `ai.apiKeyEnv` is `null`. |
 | Name in `webhook.secretEnv` (default `UNBURDENED_WEBHOOK_SECRET`) | Required when `webhook.enabled` is true. Used to compute the `X-Unburdened-Signature: sha256=<hex>` HMAC header over the exact POST body. |
-| Names in `api.tokenEnv` and `mcp.tokenEnv` (default `UNBURDENED_AGENT_TOKEN`) | Required by `agent-api` and `agent-mcp`: the bearer token clients must send, at least 16 characters. |
+| Names in `api.tokenEnv` and `mcp.tokenEnv` (default `UNBURDENED_AGENT_TOKEN`) | Required by `serve`, `agent-api` and `agent-mcp`: the bearer token clients must send, at least 16 characters. |
 | Name in `agent.apiKeyEnv` (default: `ai.apiKeyEnv`) | The agent's model API key, when it is not `null`. |
 | Names in `imap.auth` (defaults `UNBURDENED_IMAP_USER`, `UNBURDENED_IMAP_PASS`, or `UNBURDENED_IMAP_TOKEN` for bearer auth) | Required when the `imap` section is used. |
 
@@ -221,6 +221,7 @@ Run with `node src/cli.ts <command>` (or `npm run cli -- <command>`). Global opt
 | `briefing --now [--dry-run]` | Build today's daily briefing immediately. `--dry-run` prints the subject and text without creating the email or recording it; without `--dry-run` the briefing email is created in Inbox (or reported as already existing). Requires `--now`. |
 | `archive-rules` | List every auto-archive rule with `[APPROVED]` or `[NOT APPROVED - logs only]` and the emails it would archive, plus emails skipped because they are important, were moved back to Inbox by the user, or are not in Inbox. Local only. |
 | `check-config` | Validate the config file, check the AI allow-lists, report which env vars are set, and summarize whether priority, auto-archive, snooze, follow-ups, briefing and the webhook are enabled. |
+| `serve` | **The one command that starts everything for the agent:** the HTTP API and the MCP server in one process, sharing one approval queue, until Ctrl+C. Prints only the two URLs (API first). JMAP only; the background worker is still `sync`. |
 | `agent-api` | Serve the agent HTTP API until Ctrl+C. Prints only its URL. |
 | `agent-mcp` | Serve the agent MCP server over streamable HTTP until Ctrl+C. Prints only its URL. |
 
