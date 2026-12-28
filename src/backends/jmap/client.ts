@@ -342,6 +342,46 @@ export class JmapClient {
     return { blobId: res.blobId, size: typeof res.size === 'number' ? res.size : data.byteLength };
   }
 
+  /**
+   * Download one blob (an attachment or inline part) through the session's downloadUrl
+   * template. Refuses bodies larger than maxBytes. The server's Content-Type is returned as
+   * given; callers decide how (and whether) to show it.
+   */
+  async downloadBlob(blobId: string, opts: { name?: string; type?: string; maxBytes?: number } = {}): Promise<{ data: Uint8Array; type: string }> {
+    const session = await this.getSession();
+    if (!session.downloadUrl) throw new Error('JMAP session has no downloadUrl');
+    const url = session.downloadUrl
+      .replace('{accountId}', encodeURIComponent(await this.accountId()))
+      .replace('{blobId}', encodeURIComponent(blobId))
+      .replace('{type}', encodeURIComponent(opts.type || 'application/octet-stream'))
+      .replace('{name}', encodeURIComponent(opts.name || 'file'));
+    let res: Response;
+    try {
+      res = await this.fetchImpl(url, {
+        method: 'GET',
+        headers: { Authorization: this.authHeaderValue() },
+        signal: AbortSignal.timeout(Math.max(this.timeoutMs, 60000)),
+      });
+    } catch (err) {
+      const e = err as Error;
+      const reason = e.name === 'TimeoutError' || e.name === 'AbortError' ? 'timed out' : `network error: ${e.message}`;
+      throw new Error(`JMAP blob download failed: ${reason}`);
+    }
+    if (!res.ok) {
+      await res.arrayBuffer().catch(() => undefined);
+      throw new JmapHttpError(res.status, `JMAP blob download failed: HTTP ${res.status}`);
+    }
+    const max = opts.maxBytes ?? 50 * 1024 * 1024;
+    const declared = Number(res.headers.get('content-length') ?? '0');
+    if (declared > max) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new Error('JMAP blob download failed: the file is too large');
+    }
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.byteLength > max) throw new Error('JMAP blob download failed: the file is too large');
+    return { data: buf, type: res.headers.get('content-type') ?? 'application/octet-stream' };
+  }
+
   /** Import an uploaded RFC 5322 message as a new email (RFC 8621 Email/import). Never sends mail. */
   async importEmail(input: {
     blobId: string;

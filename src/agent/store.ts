@@ -104,6 +104,21 @@ export interface SendPayload {
   inReplyTo?: string[];
   references?: string[];
   from?: string;
+  /** Optional HTML version; sent together with textBody as multipart/alternative. */
+  htmlBody?: string;
+  /** Uploaded blobs sent as attachments. */
+  attachments?: SendAttachment[];
+  /** Message-ID to give the message (without angle brackets); the server picks one when absent. */
+  messageId?: string;
+  /** Ask the recipient's mail program for a read receipt (Disposition-Notification-To). */
+  requestReceipt?: boolean;
+}
+
+export interface SendAttachment {
+  blobId: string;
+  name: string;
+  type: string;
+  size?: number;
 }
 
 export interface SendRow {
@@ -619,6 +634,14 @@ export class AgentStore {
     const rows = this.stmt(
       "SELECT * FROM agent_sends WHERE status IN ('held', 'scheduled') AND release_at <= ? ORDER BY created_at ASC",
     ).all(now) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapSend(r)).filter((r): r is SendRow => r !== null);
+  }
+
+  /** Sends that carry a send-later time (held, waiting locally, or handed to the server). */
+  listSendsWithSendAt(limit = 200): SendRow[] {
+    const rows = this.stmt(
+      "SELECT * FROM agent_sends WHERE send_at IS NOT NULL AND status IN ('held', 'scheduled', 'sent') ORDER BY send_at ASC LIMIT ?",
+    ).all(limit) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapSend(r)).filter((r): r is SendRow => r !== null);
   }
 

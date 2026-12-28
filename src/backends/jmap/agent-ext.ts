@@ -292,6 +292,17 @@ export class JmapAgentMailStore implements AgentMailStore {
     if (input.bcc && input.bcc.length > 0) spec.bcc = input.bcc.map(parseAddress);
     if (input.inReplyTo && input.inReplyTo.length > 0) spec.inReplyTo = input.inReplyTo;
     if (input.references && input.references.length > 0) spec.references = input.references;
+    // RFC 8621 4.6: with both textBody and htmlBody the server builds multipart/alternative,
+    // and attachments wrap it in multipart/mixed.
+    if (typeof input.htmlBody === 'string' && input.htmlBody.length > 0) {
+      spec.htmlBody = [{ partId: '2', type: 'text/html' }];
+      (spec.bodyValues as Record<string, unknown>)['2'] = { value: input.htmlBody };
+    }
+    if (input.attachments && input.attachments.length > 0) {
+      spec.attachments = input.attachments.map((a) => ({ blobId: a.blobId, type: a.type || 'application/octet-stream', name: a.name, disposition: 'attachment' }));
+    }
+    if (input.messageId) spec.messageId = [input.messageId];
+    if (input.receiptTo) spec['header:Disposition-Notification-To:asAddresses'] = [parseAddress(input.receiptTo)];
     return spec;
   }
 
@@ -410,8 +421,10 @@ export class JmapAgentMailStore implements AgentMailStore {
     const accountCaps = (session.accounts?.[accountId]?.accountCapabilities ?? {}) as Record<string, unknown>;
     const submission = (accountCaps[SUBMISSION_CAPABILITY] ?? serverCaps[SUBMISSION_CAPABILITY]) as Record<string, unknown> | undefined;
     const extensions = submission && typeof submission === 'object' ? (submission.submissionExtensions as Record<string, unknown> | undefined) : undefined;
+    const maxDelayedSend = submission && typeof submission === 'object' && typeof submission.maxDelayedSend === 'number' ? submission.maxDelayedSend : null;
     return {
       send: Boolean(submission),
+      ...(maxDelayedSend !== null ? { maxDelayedSend } : {}),
       futureRelease: Boolean(extensions && extensions.FUTURERELEASE),
       contacts: Boolean(serverCaps[CONTACTS_CAPABILITY] ?? accountCaps[CONTACTS_CAPABILITY]),
       calendars: Boolean(serverCaps[CALENDARS_CAPABILITY] ?? accountCaps[CALENDARS_CAPABILITY]),
@@ -469,6 +482,10 @@ export class JmapAgentMailStore implements AgentMailStore {
       ...(input.inReplyTo && input.inReplyTo.length > 0 ? { inReplyTo: input.inReplyTo } : {}),
       ...(input.references && input.references.length > 0 ? { references: input.references } : {}),
       from: identity.name ? `${identity.name} <${identity.email}>` : identity.email,
+      ...(input.htmlBody ? { htmlBody: input.htmlBody } : {}),
+      ...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
+      ...(input.messageId ? { messageId: input.messageId } : {}),
+      ...(input.requestReceipt ? { receiptTo: identity.email } : {}),
     });
     const setArgs = await this.client.call('Email/set', { accountId, create: { sub1: spec } }, [CORE, MAIL]);
     const createErr = setError(setArgs.notCreated, 'sub1', 'Email/set');
@@ -517,6 +534,31 @@ export class JmapAgentMailStore implements AgentMailStore {
         /* best effort */
       }
       throw err;
+    }
+  }
+
+  async cancelSubmission(submissionId: string, emailId: string | null): Promise<void> {
+    const accountId = await this.accountId();
+    const args = await this.client.call(
+      'EmailSubmission/set',
+      { accountId, update: { [submissionId]: { undoStatus: 'canceled' } } },
+      [CORE, MAIL, SUBMISSION_CAPABILITY],
+    );
+    const notUpdated = args.notUpdated as Record<string, { type?: string; description?: string }> | undefined;
+    if (notUpdated && notUpdated[submissionId]) {
+      throw new JmapMethodError(String(notUpdated[submissionId].type ?? 'unknown'), 'EmailSubmission/set', notUpdated[submissionId].description);
+    }
+    if (!emailId) return;
+    // The email was filed in Sent when it was submitted; put it back in Drafts as a draft.
+    try {
+      const drafts = await this.draftsMailbox();
+      await this.client.call(
+        'Email/set',
+        { accountId, update: { [emailId]: { mailboxIds: { [drafts.id]: true }, 'keywords/$draft': true } } },
+        [CORE, MAIL],
+      );
+    } catch {
+      /* the cancel itself worked; leave the email where it is */
     }
   }
 

@@ -51,6 +51,14 @@ export interface CreateDraftInput {
   references?: string[];
   /** Optional From address; the server fills in the account's address when omitted. */
   from?: string;
+  /** Optional HTML version (multipart/alternative with textBody). */
+  htmlBody?: string;
+  /** Uploaded blobs to attach. */
+  attachments?: Array<{ blobId: string; name: string; type: string }>;
+  /** Message-ID without angle brackets. */
+  messageId?: string;
+  /** Add Disposition-Notification-To (read receipt request) for this address. */
+  receiptTo?: string;
 }
 
 export interface CreateDraftResult {
@@ -67,6 +75,11 @@ export interface AgentCapabilities {
   contacts: boolean;
   /** JMAP Calendars is available. */
   calendars: boolean;
+  /**
+   * RFC 8621 submission capability maxDelayedSend in seconds: 0 means the server does not
+   * accept delayed sends, null means it did not say.
+   */
+  maxDelayedSend?: number | null;
 }
 
 export interface AgentIdentity {
@@ -92,6 +105,14 @@ export interface AgentSubmitEmailInput {
   identityId?: string;
   /** RFC 4865 scheduled submission time (ISO 8601). Only pass when capabilities.futureRelease. */
   sendAt?: string;
+  /** Optional HTML version (multipart/alternative with textBody). */
+  htmlBody?: string;
+  /** Uploaded blobs to attach. */
+  attachments?: Array<{ blobId: string; name: string; type: string }>;
+  /** Message-ID without angle brackets. */
+  messageId?: string;
+  /** Ask for a read receipt to the sending identity's address. */
+  requestReceipt?: boolean;
 }
 
 export interface AgentSubmitEmailResult {
@@ -182,6 +203,11 @@ export interface AgentMailStore extends MailStore {
    * Nothing is sent over SMTP by this module itself.
    */
   submitEmail(input: AgentSubmitEmailInput): Promise<AgentSubmitEmailResult>;
+  /**
+   * Cancel a submission the server holds for a later sendAt (EmailSubmission undoStatus
+   * "canceled") and put the email back in Drafts. Optional: only JMAP servers with delayed send.
+   */
+  cancelSubmission?(submissionId: string, emailId: string | null): Promise<void>;
 
   // ---- contacts ----
   /**

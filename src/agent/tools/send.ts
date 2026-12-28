@@ -62,12 +62,12 @@ function replySubject(original: string): string {
   return /^re:/i.test(s.trim()) ? s : `Re: ${s}`;
 }
 
-function forwardSubject(original: string): string {
+export function forwardSubject(original: string): string {
   const s = original ?? '';
   return /^fwd?:/i.test(s.trim()) ? s : `Fwd: ${s}`;
 }
 
-interface ReplyTargets {
+export interface ReplyTargets {
   to: string[];
   cc: string[];
   bcc: string[];
@@ -76,7 +76,7 @@ interface ReplyTargets {
   references: string[];
 }
 
-function buildReplyTargets(
+export function buildReplyTargets(
   email: ClassificationEmail,
   mode: 'reply' | 'reply_all',
   identities: AgentIdentity[],

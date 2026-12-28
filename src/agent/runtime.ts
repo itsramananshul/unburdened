@@ -171,6 +171,7 @@ export class AgentRuntime {
   readonly bulwark: BulwarkTagSync | null;
   private readonly timersEnabled: boolean;
   private readonly sendTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly sendListeners = new Set<(row: SendRow) => void>();
   private flushing: Promise<void> | null = null;
   private closed = false;
   private readonly sendService: SendService;
@@ -617,8 +618,8 @@ export class AgentRuntime {
 
     if (!row.undoable || next === null) throw new AgentError('not_undoable', 'This action cannot be undone', 409);
 
-    // Bulk apply: restore every email's previous keywords/mailboxes.
-    if (row.toolName === 'bulk_apply') {
+    // Bulk apply (and the inbox's multi-email actions): restore every email's previous keywords/mailboxes.
+    if (row.toolName === 'bulk_apply' || (row.toolName.startsWith('inbox_') && Array.isArray(next.items))) {
       const items = Array.isArray(next.items) ? (next.items as Array<Record<string, unknown>>) : [];
       const prevItems = Array.isArray(prev?.items) ? (prev.items as Array<Record<string, unknown>>) : [];
       const prevById = new Map<string, { keywords: string[]; mailboxIds: string[] }>();
@@ -836,6 +837,82 @@ export class AgentRuntime {
     };
   }
 
+  /**
+   * Queue a message the mailbox owner wrote in the inbox. It goes through the same held-send
+   * table, undo window, durability and send-later handling as the agent's sends; undoSeconds
+   * overrides agent.undoSendSeconds for this one message.
+   */
+  async enqueueOwnerSend(input: {
+    kind: string;
+    emailId: string | null;
+    payload: SendPayload;
+    sendAt?: string | null;
+    undoSeconds?: number;
+  }): Promise<{ send: SendRow; mode: 'held' | 'scheduled' | 'sent' }> {
+    return this.enqueueSend({
+      toolName: 'inbox_send',
+      kind: input.kind,
+      conversationId: null,
+      emailId: input.emailId,
+      payload: input.payload,
+      sendAt: input.sendAt ?? null,
+      ...(input.undoSeconds !== undefined ? { undoSeconds: input.undoSeconds } : {}),
+    });
+  }
+
+  /** Sends with a send-later time that have not gone out yet (held locally or held by the server). */
+  listScheduledSends(): SendRow[] {
+    const now = this.now();
+    return this.store.listSendsWithSendAt().filter((r) => {
+      if (r.status === 'held' || r.status === 'scheduled') return true;
+      const at = Date.parse(r.sendAt ?? '');
+      return r.status === 'sent' && r.submissionId !== null && !Number.isNaN(at) && at > now;
+    });
+  }
+
+  /**
+   * Cancel a send-later message. A locally held one is cancelled like any held send; one the
+   * server holds (FUTURERELEASE) is cancelled with EmailSubmission undoStatus "canceled".
+   */
+  async cancelScheduledSend(sendId: string): Promise<{ send: SendRow }> {
+    const row = this.store.getSend(sendId);
+    if (!row) throw new AgentError('not_found', 'Send not found', 404);
+    if (row.status !== 'sent' || row.sendAt === null || row.submissionId === null) return this.cancelSendInternal(sendId);
+    const now = this.now();
+    const at = Date.parse(row.sendAt);
+    if (Number.isNaN(at) || at <= now) throw new AgentError('already_sent', 'This message was already sent and cannot be cancelled', 409);
+    if (typeof this.mail.cancelSubmission !== 'function') throw new AgentError('not_cancellable', 'This mail server cannot cancel a scheduled send', 409);
+    try {
+      await this.mail.cancelSubmission(row.submissionId, row.emailId);
+    } catch (err) {
+      throw new AgentError('not_cancellable', `The mail server refused to cancel the send: ${errText(err).slice(0, 200)}`, 409);
+    }
+    this.store.updateSend(sendId, { status: 'cancelled', cancelledAt: now });
+    if (row.auditId !== null) {
+      this.store.updateAuditNewState(row.auditId, this.auditStateForSend(row, 'cancelled', { cancelled_at: iso(now) }));
+    }
+    return { send: this.store.getSend(sendId) ?? row };
+  }
+
+  /** Called after each send is submitted to the server (or fails). Returns an unsubscribe function. */
+  onSendFinished(listener: (row: SendRow) => void): () => void {
+    this.sendListeners.add(listener);
+    return () => this.sendListeners.delete(listener);
+  }
+
+  private notifySend(id: string): void {
+    if (this.sendListeners.size === 0) return;
+    const row = this.store.getSend(id);
+    if (!row) return;
+    for (const l of this.sendListeners) {
+      try {
+        l(row);
+      } catch {
+        /* a listener must not break sending */
+      }
+    }
+  }
+
   private async enqueueSend(input: {
     toolName: string;
     kind: string;
@@ -843,6 +920,7 @@ export class AgentRuntime {
     emailId: string | null;
     payload: SendPayload;
     sendAt?: string | null;
+    undoSeconds?: number;
   }): Promise<{ send: SendRow; mode: 'held' | 'scheduled' | 'sent' }> {
     const now = this.now();
     let sendAtIso: string | null = null;
@@ -851,7 +929,7 @@ export class AgentRuntime {
       if (Number.isNaN(ts) || ts <= now) throw new ToolError('send_at must be a valid ISO 8601 time in the future');
       sendAtIso = new Date(ts).toISOString();
     }
-    const windowMs = Math.max(0, this.agent.undoSendSeconds) * 1000;
+    const windowMs = Math.max(0, input.undoSeconds ?? this.agent.undoSendSeconds) * 1000;
     const releaseAt = now + windowMs;
     const id = randomUUID();
     const baseAudit = {
@@ -937,6 +1015,10 @@ export class AgentRuntime {
         ...(row.payload.inReplyTo && row.payload.inReplyTo.length > 0 ? { inReplyTo: row.payload.inReplyTo } : {}),
         ...(row.payload.references && row.payload.references.length > 0 ? { references: row.payload.references } : {}),
         ...(row.payload.from ? { from: row.payload.from } : {}),
+        ...(row.payload.htmlBody ? { htmlBody: row.payload.htmlBody } : {}),
+        ...(row.payload.attachments && row.payload.attachments.length > 0 ? { attachments: row.payload.attachments } : {}),
+        ...(row.payload.messageId ? { messageId: row.payload.messageId } : {}),
+        ...(row.payload.requestReceipt ? { requestReceipt: true } : {}),
         ...(sendAt !== null ? { sendAt } : {}),
       });
       const sentAt = this.now();
@@ -961,6 +1043,7 @@ export class AgentRuntime {
         this.store.updateAuditNewState(row.auditId, this.auditStateForSend(row, 'failed', { error: message }));
       }
     }
+    this.notifySend(row.id);
   }
 
   /** Release every held/scheduled send whose release time has come. Safe to call at any time. */
@@ -981,6 +1064,7 @@ export class AgentRuntime {
     const due = this.store.listDueSends(now);
     if (due.length === 0) return;
     let capsFutureRelease = false;
+    let capsMaxDelay: number | null = null;
     let capsChecked = false;
     for (const row of due) {
       this.clearSendTimer(row.id);
@@ -990,12 +1074,17 @@ export class AgentRuntime {
           if (!capsChecked) {
             capsChecked = true;
             try {
-              capsFutureRelease = (await this.mail.capabilities()).futureRelease;
+              const caps = await this.mail.capabilities();
+              capsFutureRelease = caps.futureRelease;
+              capsMaxDelay = typeof caps.maxDelayedSend === 'number' ? caps.maxDelayedSend : null;
             } catch {
               capsFutureRelease = false;
             }
           }
-          if (capsFutureRelease) {
+          // RFC 8621 maxDelayedSend: 0 means no delayed send at all; otherwise the server only
+          // holds a message for that many seconds, so a later send stays with us.
+          const fitsServer = capsMaxDelay === null || (capsMaxDelay > 0 && (sendAtMs - now) / 1000 <= capsMaxDelay);
+          if (capsFutureRelease && fitsServer) {
             await this.submitSendRow(row, row.sendAt);
             continue;
           }
