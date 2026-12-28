@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141412" media="(prefers-color-scheme: dark)">
+  <meta name="referrer" content="no-referrer">
+  <title>Sign in · Unburdened</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/login.js" defer></script>
+</head>
+<body>
+  <main class="signin">
+    <div class="signin-card">
+      <div class="signin-brand">
+        <img class="brand-mark" src="/assets/favicon.svg" alt="" width="44" height="44">
+        <h1 translate="no">Unburdened</h1>
+        <p class="tagline">Less email. More human.</p>
+      </div>
+      <form class="card" id="signin" novalidate>
+        <div class="field">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required autofocus aria-describedby="password-error">
+          <p class="error-text" id="password-error" role="alert" aria-live="polite"></p>
+        </div>
+        <button class="btn primary" type="submit" id="submit">Sign in</button>
+        <p class="hint">The password is the <code translate="no">UNBURDENED_ADMIN_PASSWORD</code> set for this server.</p>
+      </form>
+    </div>
+  </main>
+</body>
+</html>
