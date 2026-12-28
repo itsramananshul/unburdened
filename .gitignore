@@ -10,7 +10,7 @@
 reports/
 
 # Local configuration (the example config is committed; real configs are not)
-mail-ai.config.json
+unburdened.config.json
 *.local.json
 
 # Secrets and environment files

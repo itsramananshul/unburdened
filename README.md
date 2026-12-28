@@ -1,10 +1,21 @@
-# mail-ai
+# Unburdened
 
-A background worker that connects to a mail server and labels incoming and older mail with AI, with no
-mail client open. It runs next to the mail server, keeps all of its own state in a local SQLite database,
-and writes results back to the mail server as ordinary mail data, so every client sees them.
+**Less email.
+More human.**
 
-Milestone 1 is the labels core: rules-first classification with an optional AI model, backfill with a
+An intelligent inbox that gives you your time back.
+
+Open source. Self-hosted. Unrestricted.
+
+Unburdened is a self-hosted alternative to Superhuman. It runs next to your own mail server and uses your own AI model.
+
+## What works today
+
+The engine: a background worker that connects to a mail server and labels incoming and older mail with AI, with no
+mail client open. It keeps all of its own state in a local SQLite database and writes results back to the mail
+server as ordinary mail data, so every mail client sees them.
+
+The first part is the labels core: rules-first classification with an optional AI model, backfill with a
 dry-run report, an audit log, undo, and learning from manual corrections.
 
 ## How it works
@@ -60,11 +71,11 @@ dry-run report, an audit log, undo, and learning from manual corrections.
 ## Quick start
 
 ```sh
-cp config.example.json mail-ai.config.json
-# edit mail-ai.config.json: JMAP URL, AI endpoint and model, labels, rules
-export MAIL_AI_JMAP_USER='worker@example.com'
-export MAIL_AI_JMAP_PASS='...'              # or use bearer auth, see below
-export MAIL_AI_API_KEY='...'                # only if ai.apiKeyEnv names it
+cp config.example.json unburdened.config.json
+# edit unburdened.config.json: JMAP URL, AI endpoint and model, labels, rules
+export UNBURDENED_JMAP_USER='worker@example.com'
+export UNBURDENED_JMAP_PASS='...'              # or use bearer auth, see below
+export UNBURDENED_API_KEY='...'                # only if ai.apiKeyEnv names it
 node src/cli.ts check-config
 node src/cli.ts sync --once                 # first run mirrors existing mail, labels nothing
 node src/cli.ts backfill --dry-run          # report only, changes nothing
@@ -73,7 +84,7 @@ node src/cli.ts undo 2                      # optional: undo everything run 2 ad
 node src/cli.ts sync                        # run the worker until Ctrl+C
 ```
 
-`config.example.json` is committed; `mail-ai.config.json` and the SQLite database are git-ignored.
+`config.example.json` is committed; `unburdened.config.json` and the SQLite database are git-ignored.
 
 ## Configuration
 
@@ -86,11 +97,11 @@ Top-level sections:
 | Section | Purpose |
 | --- | --- |
 | `jmap` | Mail server URL and auth. `baseUrl`, `auth` (`{ "type": "basic", "userEnv": "...", "passEnv": "..." }` or `{ "type": "bearer", "tokenEnv": "..." }`), optional `accountId`, `requestTimeoutMs` (20000), `reconcileIntervalMs` (300000), `reconnectMinMs` (1000), `reconnectMaxMs` (30000). |
-| `ai` | Model endpoint. `provider` is `"openai-compatible"` (or `"fake"`, for tests only). `baseUrl`, `model`, `apiKeyEnv` (name of the env var holding the API key, default `MAIL_AI_API_KEY`; `null` sends no `Authorization` header, e.g. for a local Ollama at `http://localhost:11434/v1`), optional `allowedBaseUrls` and `allowedModelPrefixes` allow-lists, `promptVersion`, `maxBodyChars` (4000), `timeoutMs` (60000), `temperature` (0), `maxTokens`, `responseFormat` (true). |
+| `ai` | Model endpoint. `provider` is `"openai-compatible"` (or `"fake"`, for tests only). `baseUrl`, `model`, `apiKeyEnv` (name of the env var holding the API key, default `UNBURDENED_API_KEY`; `null` sends no `Authorization` header, e.g. for a local Ollama at `http://localhost:11434/v1`), optional `allowedBaseUrls` and `allowedModelPrefixes` allow-lists, `promptVersion`, `maxBodyChars` (4000), `timeoutMs` (60000), `temperature` (0), `maxTokens`, `responseFormat` (true). |
 | `labels` | `keywordPrefix` (e.g. `"$ai/"`), `defaultMinConfidence`, `maxLabelsPerEmail`, hierarchical `categories` (`id`, `name`, `description`, optional `minConfidence`, `children`) and cross-cutting `crossCutting` labels. A child's label id is `parent/child`, e.g. `career/interviews`. |
 | `rules` | Deterministic rules: `{ "id", "labels": [...], "match": { "from" | "to" | "subject" | "listId" | "header": { "name", "value" } }, "note" }`. Matchers are a plain string (case-insensitive substring), or `{ "contains": "..." }`, `{ "equals": "..." }` (trimmed, case-insensitive), `{ "regex": "...", "flags": "i" }` (flags default to `i`). `header` may be one object or a list; `match.body` is not allowed. |
 | `apply` | `mirrorMailboxes` (default true) and `mailboxRoot` (default `"AI"`). |
-| `worker` | `dbPath` (default `mail-ai.db`), `maxAttempts` (3), `retryBaseMs` (1000), `retryMaxMs` (60000). |
+| `worker` | `dbPath` (default `unburdened.db`), `maxAttempts` (3), `retryBaseMs` (1000), `retryMaxMs` (60000). |
 | `backfill` | `batchSize` (20), `reportDir` (default `reports`), `sampleSize` (5), `defaultLimit`. |
 | `corrections` | `fewShotLimit` (8), how many recent corrections are passed to the model. |
 
@@ -104,9 +115,9 @@ never printed, logged or stored.
 
 | Variable | When |
 | --- | --- |
-| `MAIL_AI_CONFIG` | Optional path to the config file (default `./mail-ai.config.json`). `--config <path>` overrides it. |
-| Names in `jmap.auth` (example: `MAIL_AI_JMAP_USER`, `MAIL_AI_JMAP_PASS`, or `MAIL_AI_JMAP_TOKEN` for bearer auth) | Always required. |
-| Name in `ai.apiKeyEnv` (default `MAIL_AI_API_KEY`) | Required for `openai-compatible` unless `ai.apiKeyEnv` is `null`. |
+| `UNBURDENED_CONFIG` | Optional path to the config file (default `./unburdened.config.json`). `--config <path>` overrides it. |
+| Names in `jmap.auth` (example: `UNBURDENED_JMAP_USER`, `UNBURDENED_JMAP_PASS`, or `UNBURDENED_JMAP_TOKEN` for bearer auth) | Always required. |
+| Name in `ai.apiKeyEnv` (default `UNBURDENED_API_KEY`) | Required for `openai-compatible` unless `ai.apiKeyEnv` is `null`. |
 
 `check-config` reports whether each required variable is set, without showing values.
 
@@ -152,7 +163,11 @@ temporary databases. Nothing connects to a real mail server or AI endpoint. The 
 changed), a real backfill, a manual correction, a new email classified with that correction, a
 content update, an undo that restores the exact previous state, and a final sync that stays quiet.
 
-## Not in milestone 1
+## Not built yet
 
 Auto-archive, priority labels, drafts, summaries, reminders, an MCP server and any client UI are
 intentionally left out; the store, worker context and backend interface leave room for them.
+
+## License
+
+[MITNC-1.1](LICENSE) (MIT + No Capture). It is source-available, not an OSI-approved open source license. See the LICENSE file for the full terms.

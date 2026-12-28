@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 
-export const DEFAULT_API_KEY_ENV = 'MAIL_AI_API_KEY';
+export const DEFAULT_API_KEY_ENV = 'UNBURDENED_API_KEY';
 export const DEFAULT_FAKE_MODEL = 'fake-model';
 export const KEYWORD_MAX_LENGTH = 128;
 
@@ -385,7 +385,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
   // ---- jmap ----
   let jmap: JmapConfig = {
     baseUrl: '',
-    auth: { type: 'basic', userEnv: 'MAIL_AI_JMAP_USER', passEnv: 'MAIL_AI_JMAP_PASS' },
+    auth: { type: 'basic', userEnv: 'UNBURDENED_JMAP_USER', passEnv: 'UNBURDENED_JMAP_PASS' },
     accountId: null,
     requestTimeoutMs: 20000,
     reconcileIntervalMs: 300000,
@@ -421,11 +421,11 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
       errors.push('jmap.auth is required and must be an object');
     } else {
       if (j.auth.type === 'basic') {
-        const userEnv = optEnvName(errors, 'jmap.auth.userEnv', j.auth.userEnv, 'MAIL_AI_JMAP_USER');
-        const passEnv = optEnvName(errors, 'jmap.auth.passEnv', j.auth.passEnv, 'MAIL_AI_JMAP_PASS');
+        const userEnv = optEnvName(errors, 'jmap.auth.userEnv', j.auth.userEnv, 'UNBURDENED_JMAP_USER');
+        const passEnv = optEnvName(errors, 'jmap.auth.passEnv', j.auth.passEnv, 'UNBURDENED_JMAP_PASS');
         if (userEnv && passEnv) auth = { type: 'basic', userEnv, passEnv };
       } else if (j.auth.type === 'bearer') {
-        const tokenEnv = optEnvName(errors, 'jmap.auth.tokenEnv', j.auth.tokenEnv, 'MAIL_AI_JMAP_TOKEN');
+        const tokenEnv = optEnvName(errors, 'jmap.auth.tokenEnv', j.auth.tokenEnv, 'UNBURDENED_JMAP_TOKEN');
         if (tokenEnv) auth = { type: 'bearer', tokenEnv };
       } else {
         errors.push('jmap.auth.type must be "basic" or "bearer"');
@@ -439,7 +439,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     if (reconnectMaxMs < reconnectMinMs) errors.push('jmap.reconnectMaxMs must be >= jmap.reconnectMinMs');
     jmap = {
       baseUrl: baseUrl === undefined ? '' : normalizeBaseUrl(baseUrl),
-      auth: auth ?? { type: 'basic', userEnv: 'MAIL_AI_JMAP_USER', passEnv: 'MAIL_AI_JMAP_PASS' },
+      auth: auth ?? { type: 'basic', userEnv: 'UNBURDENED_JMAP_USER', passEnv: 'UNBURDENED_JMAP_PASS' },
       accountId,
       requestTimeoutMs,
       reconcileIntervalMs,
@@ -884,7 +884,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
   }
 
   // ---- worker / backfill / corrections ----
-  let worker: WorkerConfig = { dbPath: resolve(baseDir, 'mail-ai.db'), maxAttempts: 3, retryBaseMs: 1000, retryMaxMs: 60000 };
+  let worker: WorkerConfig = { dbPath: resolve(baseDir, 'unburdened.db'), maxAttempts: 3, retryBaseMs: 1000, retryMaxMs: 60000 };
   if (raw.worker !== undefined) {
     if (!isObj(raw.worker)) {
       errors.push('worker must be an object');
@@ -893,7 +893,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
       for (const k of Object.keys(wk)) {
         if (!['dbPath', 'maxAttempts', 'retryBaseMs', 'retryMaxMs'].includes(k)) warnings.push(`unknown key worker.${k} ignored`);
       }
-      const dbPath = optString(errors, 'worker.dbPath', wk.dbPath) ?? 'mail-ai.db';
+      const dbPath = optString(errors, 'worker.dbPath', wk.dbPath) ?? 'unburdened.db';
       const maxAttempts = optNumber(errors, 'worker.maxAttempts', wk.maxAttempts, 3, { min: 1, max: 100, integer: true });
       const retryBaseMs = optNumber(errors, 'worker.retryBaseMs', wk.retryBaseMs, 1000, { min: 1 });
       const retryMaxMs = optNumber(errors, 'worker.retryMaxMs', wk.retryMaxMs, 60000, { min: 1 });

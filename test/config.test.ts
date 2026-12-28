@@ -32,7 +32,7 @@ function baseRaw(): any {
 
 function expectConfigError(raw: unknown, pattern: RegExp): ConfigError {
   try {
-    parseConfig(raw, { configPath: 'C:/x/mail-ai.config.json' });
+    parseConfig(raw, { configPath: 'C:/x/unburdened.config.json' });
   } catch (err) {
     assert.ok(err instanceof ConfigError, `expected ConfigError, got ${String(err)}`);
     assert.match(err.message, pattern);
@@ -61,7 +61,7 @@ test('example config file is valid and uses generic example values', () => {
   assert.equal(cfg.rules.length, 3);
 });
 
-test('AI settings: baseUrl and model are required for openai-compatible, apiKeyEnv defaults to MAIL_AI_API_KEY', () => {
+test('AI settings: baseUrl and model are required for openai-compatible, apiKeyEnv defaults to UNBURDENED_API_KEY', () => {
   const cfg = parseConfig(baseRaw());
   assert.equal(cfg.ai.provider, 'openai-compatible');
   assert.equal(cfg.ai.baseUrl, 'http://localhost:11434/v1');
@@ -98,7 +98,7 @@ test('AI settings: baseUrl and model are required for openai-compatible, apiKeyE
   assert.equal(noKey.ai.apiKeyEnv, null);
   assert.deepEqual(
     requiredEnvVars(noKey).map((v) => v.name),
-    ['MAIL_AI_JMAP_USER', 'MAIL_AI_JMAP_PASS'],
+    ['UNBURDENED_JMAP_USER', 'UNBURDENED_JMAP_PASS'],
   );
 
   raw = baseRaw();
@@ -246,13 +246,13 @@ test('rules: validated against labels and matchers', () => {
 });
 
 test('paths are resolved relative to the config file directory', () => {
-  const cfg = parseConfig(baseRaw(), { configPath: 'C:/some/dir/mail-ai.config.json' });
-  assert.equal(cfg.worker.dbPath, resolve('C:/some/dir', 'mail-ai.db'));
+  const cfg = parseConfig(baseRaw(), { configPath: 'C:/some/dir/unburdened.config.json' });
+  assert.equal(cfg.worker.dbPath, resolve('C:/some/dir', 'unburdened.db'));
   assert.equal(cfg.backfill.reportDir, resolve('C:/some/dir', 'reports'));
 });
 
 test('loadConfigFile reports missing files and bad JSON as ConfigError', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mail-ai-cfg-'));
+  const dir = mkdtempSync(join(tmpdir(), 'unburdened-cfg-'));
   try {
     assert.throws(() => loadConfigFile(join(dir, 'missing.json')), ConfigError);
     writeFileSync(join(dir, 'bad.json'), '{ not json');
@@ -265,7 +265,7 @@ test('loadConfigFile reports missing files and bad JSON as ConfigError', () => {
 test('requiredEnvVars lists names only', () => {
   const cfg = parseConfig(baseRaw());
   const names = requiredEnvVars(cfg).map((v) => v.name);
-  assert.deepEqual(names, ['MAIL_AI_JMAP_USER', 'MAIL_AI_JMAP_PASS', 'MAIL_AI_API_KEY']);
+  assert.deepEqual(names, ['UNBURDENED_JMAP_USER', 'UNBURDENED_JMAP_PASS', 'UNBURDENED_API_KEY']);
   const raw = baseRaw();
   raw.jmap.auth = { type: 'bearer', tokenEnv: 'MY_TOKEN' };
   raw.ai = { provider: 'fake', apiKeyEnv: 'FAKE_KEY' };
@@ -276,6 +276,6 @@ test('requiredEnvVars lists names only', () => {
   raw.ai = { provider: 'fake' };
   assert.deepEqual(
     requiredEnvVars(parseConfig(raw)).map((v) => v.name),
-    ['MY_TOKEN', 'MAIL_AI_API_KEY'],
+    ['MY_TOKEN', 'UNBURDENED_API_KEY'],
   );
 });

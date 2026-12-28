@@ -1,7 +1,7 @@
 {
   "jmap": {
     "baseUrl": "https://mail.example.com",
-    "auth": { "type": "basic", "userEnv": "MAIL_AI_JMAP_USER", "passEnv": "MAIL_AI_JMAP_PASS" },
+    "auth": { "type": "basic", "userEnv": "UNBURDENED_JMAP_USER", "passEnv": "UNBURDENED_JMAP_PASS" },
     "reconcileIntervalMs": 300000
   },
   "ai": {
@@ -108,7 +108,7 @@
     "mailboxRoot": "AI"
   },
   "worker": {
-    "dbPath": "mail-ai.db",
+    "dbPath": "unburdened.db",
     "maxAttempts": 3,
     "retryBaseMs": 1000,
     "retryMaxMs": 60000

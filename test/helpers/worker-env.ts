@@ -72,7 +72,7 @@ export function baseRawConfig(server: FakeJmapServer, dir: string, fakeRules: Fa
     labels: structuredClone(BASE_LABELS),
     rules: [],
     apply: { mirrorMailboxes: true, mailboxRoot: 'AI' },
-    worker: { dbPath: join(dir, 'mail-ai.db'), maxAttempts: 3, retryBaseMs: 10, retryMaxMs: 100 },
+    worker: { dbPath: join(dir, 'unburdened.db'), maxAttempts: 3, retryBaseMs: 10, retryMaxMs: 100 },
     backfill: { batchSize: 5, reportDir: join(dir, 'reports'), sampleSize: 3 },
     corrections: { fewShotLimit: 8 },
   };

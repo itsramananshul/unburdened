@@ -1,8 +1,8 @@
 {
-  "name": "mail-ai",
+  "name": "unburdened",
   "version": "0.1.0",
   "private": true,
-  "description": "Background AI mail worker: labels mail through a mail-server backend (JMAP today, IMAP planned) using rules and an OpenAI-compatible model. Milestone 1: labels core.",
+  "description": "Less email. More human. An intelligent inbox that gives you your time back. Open source. Self-hosted. Unrestricted.",
   "type": "module",
   "engines": {
     "node": ">=26"
@@ -11,5 +11,10 @@
     "test": "node --test",
     "cli": "node src/cli.ts",
     "check-config": "node src/cli.ts check-config"
+  },
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/itsramananshul/unburdened.git"
   }
 }

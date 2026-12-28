@@ -54,7 +54,7 @@ function rawConfig(overrides: any = {}): any {
 }
 
 function cfg(overrides: any = {}): AppConfig {
-  return parseConfig(rawConfig(overrides), { configPath: 'C:/x/mail-ai.config.json' });
+  return parseConfig(rawConfig(overrides), { configPath: 'C:/x/unburdened.config.json' });
 }
 
 function mail(partial: Partial<ClassificationEmail> = {}): ClassificationEmail {

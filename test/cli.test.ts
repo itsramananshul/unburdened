@@ -54,7 +54,7 @@ function openAiConfigRaw(
     provider: 'openai-compatible',
     baseUrl: overrides.baseUrl ?? 'https://ai.example.com/v1',
     model: overrides.model ?? 'vendor/chat-1',
-    apiKeyEnv: overrides.apiKeyEnv === undefined ? 'MAIL_AI_API_KEY' : overrides.apiKeyEnv,
+    apiKeyEnv: overrides.apiKeyEnv === undefined ? 'UNBURDENED_API_KEY' : overrides.apiKeyEnv,
     promptVersion: '1',
   };
   const allowedBaseUrls = overrides.allowedBaseUrls === undefined ? ['https://ai.example.com/v1'] : overrides.allowedBaseUrls;
@@ -64,7 +64,7 @@ function openAiConfigRaw(
   return {
     jmap: {
       baseUrl: 'http://127.0.0.1:18080',
-      auth: overrides.auth ?? { type: 'basic', userEnv: 'MAIL_AI_JMAP_USER', passEnv: 'MAIL_AI_JMAP_PASS' },
+      auth: overrides.auth ?? { type: 'basic', userEnv: 'UNBURDENED_JMAP_USER', passEnv: 'UNBURDENED_JMAP_PASS' },
     },
     ai,
     labels: {
@@ -85,7 +85,7 @@ function fakeProviderConfigRaw(): Record<string, any> {
   return {
     jmap: {
       baseUrl: 'http://127.0.0.1:18080',
-      auth: { type: 'basic', userEnv: 'MAIL_AI_JMAP_USER', passEnv: 'MAIL_AI_JMAP_PASS' },
+      auth: { type: 'basic', userEnv: 'UNBURDENED_JMAP_USER', passEnv: 'UNBURDENED_JMAP_PASS' },
     },
     ai: { provider: 'fake', model: 'fake-model', promptVersion: 'test-1', fake: { rules: [] } },
     labels: {
@@ -127,21 +127,21 @@ test('cli: check-config with a valid AI config reports env vars as set and never
   const cfgPath = writeJson(dir, 'config.json', openAiConfigRaw());
   const c = fakeIo({
     env: {
-      MAIL_AI_JMAP_USER: 'dummy-user-VALUE-111',
-      MAIL_AI_JMAP_PASS: 'dummy-pass-SECRET-222',
-      MAIL_AI_API_KEY: 'sk-dummy-SECRET-333',
+      UNBURDENED_JMAP_USER: 'dummy-user-VALUE-111',
+      UNBURDENED_JMAP_PASS: 'dummy-pass-SECRET-222',
+      UNBURDENED_API_KEY: 'sk-dummy-SECRET-333',
     },
   });
   const code = await runCli(['check-config', '--config', cfgPath], c.io);
   assert.equal(code, 0, c.err);
   assert.match(c.out, new RegExp(`^Config: ${cfgPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
-  assert.match(c.out, /^ {2}JMAP: http:\/\/127\.0\.0\.1:18080 \(basic auth, env MAIL_AI_JMAP_USER \+ MAIL_AI_JMAP_PASS\)$/m);
-  assert.match(c.out, /^ {2}AI: openai-compatible at https:\/\/ai\.example\.com\/v1, model vendor\/chat-1, prompt version 1, key env MAIL_AI_API_KEY$/m);
+  assert.match(c.out, /^ {2}JMAP: http:\/\/127\.0\.0\.1:18080 \(basic auth, env UNBURDENED_JMAP_USER \+ UNBURDENED_JMAP_PASS\)$/m);
+  assert.match(c.out, /^ {2}AI: openai-compatible at https:\/\/ai\.example\.com\/v1, model vendor\/chat-1, prompt version 1, key env UNBURDENED_API_KEY$/m);
   assert.match(c.out, /^ {2}Labels: 3 \(2 category, 1 cross-cutting\), rules: 0$/m);
   assert.match(c.out, /^ {2}Mailboxes: labels are mirrored as real mailboxes under "AI" \(e\.g\. AI\/Career\) plus keywords "\$ai\/<label>"$/m);
-  assert.match(c.out, /^ {2}Env MAIL_AI_JMAP_USER \(JMAP username\): set$/m);
-  assert.match(c.out, /^ {2}Env MAIL_AI_JMAP_PASS \(JMAP password\): set$/m);
-  assert.match(c.out, /^ {2}Env MAIL_AI_API_KEY \(AI API key\): set$/m);
+  assert.match(c.out, /^ {2}Env UNBURDENED_JMAP_USER \(JMAP username\): set$/m);
+  assert.match(c.out, /^ {2}Env UNBURDENED_JMAP_PASS \(JMAP password\): set$/m);
+  assert.match(c.out, /^ {2}Env UNBURDENED_API_KEY \(AI API key\): set$/m);
   assert.match(c.out, /^Config OK$/m);
   assert.doesNotMatch(c.err, /Config check failed/);
   const everything = c.out + c.err;
@@ -154,11 +154,11 @@ test('cli: check-config without an API key env (apiKeyEnv null) needs no AI key'
   const dir = makeTempDir('cli');
   t.after(() => cleanupDir(dir));
   const cfgPath = writeJson(dir, 'config.json', openAiConfigRaw({ apiKeyEnv: null }));
-  const c = fakeIo({ env: { MAIL_AI_JMAP_USER: 'u', MAIL_AI_JMAP_PASS: 'p' } });
+  const c = fakeIo({ env: { UNBURDENED_JMAP_USER: 'u', UNBURDENED_JMAP_PASS: 'p' } });
   const code = await runCli(['check-config', '--config', cfgPath], c.io);
   assert.equal(code, 0, c.err);
   assert.match(c.out, /^ {2}AI: openai-compatible at https:\/\/ai\.example\.com\/v1, model vendor\/chat-1, prompt version 1, no API key$/m);
-  assert.doesNotMatch(c.out, /Env MAIL_AI_API_KEY/);
+  assert.doesNotMatch(c.out, /Env UNBURDENED_API_KEY/);
   assert.match(c.out, /^Config OK$/m);
 });
 
@@ -166,12 +166,12 @@ test('cli: check-config reports missing env vars and fails', async (t) => {
   const dir = makeTempDir('cli');
   t.after(() => cleanupDir(dir));
   const cfgPath = writeJson(dir, 'config.json', openAiConfigRaw());
-  const c = fakeIo({ env: { MAIL_AI_JMAP_USER: 'someone' } });
+  const c = fakeIo({ env: { UNBURDENED_JMAP_USER: 'someone' } });
   const code = await runCli(['check-config', '--config', cfgPath], c.io);
   assert.equal(code, 1);
-  assert.match(c.out, /Env MAIL_AI_JMAP_USER \(JMAP username\): set/);
-  assert.match(c.out, /Env MAIL_AI_JMAP_PASS \(JMAP password\): MISSING/);
-  assert.match(c.out, /Env MAIL_AI_API_KEY \(AI API key\): MISSING/);
+  assert.match(c.out, /Env UNBURDENED_JMAP_USER \(JMAP username\): set/);
+  assert.match(c.out, /Env UNBURDENED_JMAP_PASS \(JMAP password\): MISSING/);
+  assert.match(c.out, /Env UNBURDENED_API_KEY \(AI API key\): MISSING/);
   assert.match(c.err, /Config check failed: fix the problems above\./);
   assert.doesNotMatch(c.out, /Config OK/);
 });
@@ -180,18 +180,18 @@ test('cli: check-config with the fake test provider needs no AI key', async (t) 
   const dir = makeTempDir('cli');
   t.after(() => cleanupDir(dir));
   const cfgPath = writeJson(dir, 'config.json', fakeProviderConfigRaw());
-  const c = fakeIo({ env: { MAIL_AI_JMAP_USER: 'u', MAIL_AI_JMAP_PASS: 'p' } });
+  const c = fakeIo({ env: { UNBURDENED_JMAP_USER: 'u', UNBURDENED_JMAP_PASS: 'p' } });
   const code = await runCli(['check-config', '--config', cfgPath], c.io);
   assert.equal(code, 0, c.err);
   assert.match(c.out, /^ {2}AI: fake test provider \(model fake-model\); no network calls, tests only$/m);
-  assert.match(c.out, /^ {2}Env MAIL_AI_API_KEY \(AI API key \(not used by the fake provider\)\): not set$/m);
+  assert.match(c.out, /^ {2}Env UNBURDENED_API_KEY \(AI API key \(not used by the fake provider\)\): not set$/m);
   assert.match(c.out, /^Config OK$/m);
 });
 
 test('cli: check-config enforces ai.allowedBaseUrls and ai.allowedModelPrefixes when set', async (t) => {
   const dir = makeTempDir('cli');
   t.after(() => cleanupDir(dir));
-  const env = { MAIL_AI_JMAP_USER: 'u', MAIL_AI_JMAP_PASS: 'p', MAIL_AI_API_KEY: 'k' };
+  const env = { UNBURDENED_JMAP_USER: 'u', UNBURDENED_JMAP_PASS: 'p', UNBURDENED_API_KEY: 'k' };
 
   const wrongUrlPath = writeJson(dir, 'wrong-url.json', openAiConfigRaw({ baseUrl: 'https://api.example.org/v1' }));
   const c1 = fakeIo({ env });
@@ -219,7 +219,7 @@ test('cli: check-config enforces ai.allowedBaseUrls and ai.allowedModelPrefixes 
   const openPath = writeJson(dir, 'open.json', openAiConfigRaw({ baseUrl: 'https://api.example.org/v1', model: 'gpt-4o-mini', allowedBaseUrls: null, allowedModelPrefixes: null }));
   const cOpen = fakeIo({ env });
   assert.equal(await runCli(['check-config', '--config', openPath], cOpen.io), 0, cOpen.err);
-  assert.match(cOpen.out, /^ {2}AI: openai-compatible at https:\/\/api\.example\.org\/v1, model gpt-4o-mini, prompt version 1, key env MAIL_AI_API_KEY$/m);
+  assert.match(cOpen.out, /^ {2}AI: openai-compatible at https:\/\/api\.example\.org\/v1, model gpt-4o-mini, prompt version 1, key env UNBURDENED_API_KEY$/m);
   assert.match(cOpen.out, /^Config OK$/m);
 
   // A config that is not valid JSON or missing is a clean error with exit code 1.
@@ -228,13 +228,13 @@ test('cli: check-config enforces ai.allowedBaseUrls and ai.allowedModelPrefixes 
   assert.match(c4.err, /cannot read config file/);
 });
 
-test('cli: --config, MAIL_AI_CONFIG and the default mail-ai.config.json in cwd', async (t) => {
+test('cli: --config, UNBURDENED_CONFIG and the default unburdened.config.json in cwd', async (t) => {
   const dir = makeTempDir('cli');
   t.after(() => cleanupDir(dir));
-  const env = { MAIL_AI_JMAP_USER: 'u', MAIL_AI_JMAP_PASS: 'p', MAIL_AI_API_KEY: 'k' };
+  const env = { UNBURDENED_JMAP_USER: 'u', UNBURDENED_JMAP_PASS: 'p', UNBURDENED_API_KEY: 'k' };
 
-  // Default path: mail-ai.config.json in the working directory.
-  const defaultPath = writeJson(dir, 'mail-ai.config.json', openAiConfigRaw());
+  // Default path: unburdened.config.json in the working directory.
+  const defaultPath = writeJson(dir, 'unburdened.config.json', openAiConfigRaw());
   const c1 = fakeIo({ env, cwd: dir });
   assert.equal(await runCli(['check-config'], c1.io), 0, c1.err);
   assert.ok(c1.out.includes(`Config: ${defaultPath}\n`));
@@ -245,11 +245,11 @@ test('cli: --config, MAIL_AI_CONFIG and the default mail-ai.config.json in cwd',
   assert.equal(await runCli(['check-config', `--config=${otherPath}`], c2.io), 0, c2.err);
   assert.ok(c2.out.includes(`Config: ${otherPath}\n`));
 
-  // MAIL_AI_CONFIG is used when --config is absent; --config still wins.
-  const c3 = fakeIo({ env: { ...env, MAIL_AI_CONFIG: otherPath }, cwd: dir });
+  // UNBURDENED_CONFIG is used when --config is absent; --config still wins.
+  const c3 = fakeIo({ env: { ...env, UNBURDENED_CONFIG: otherPath }, cwd: dir });
   assert.equal(await runCli(['check-config'], c3.io), 0, c3.err);
   assert.ok(c3.out.includes(`Config: ${otherPath}\n`));
-  const c4 = fakeIo({ env: { ...env, MAIL_AI_CONFIG: otherPath }, cwd: dir });
+  const c4 = fakeIo({ env: { ...env, UNBURDENED_CONFIG: otherPath }, cwd: dir });
   assert.equal(await runCli(['check-config', '--config', defaultPath], c4.io), 0, c4.err);
   assert.ok(c4.out.includes(`Config: ${defaultPath}\n`));
 
@@ -383,7 +383,7 @@ test('cli: backfill --dry-run prints the report summary, then a real backfill, r
   assert.match(exUnknown.out, /^No local information about email M-does-not-exist\./m);
   const exUsage = fakeIo({ env: env.env });
   assert.equal(await runCli(['explain', '--config', cfgPath], exUsage.io), 2);
-  assert.match(exUsage.err, /usage: mail-ai explain <email-id>/);
+  assert.match(exUsage.err, /usage: unburdened explain <email-id>/);
 
   // undo.
   const u = fakeIo({ env: env.env });
@@ -406,7 +406,7 @@ test('cli: backfill --dry-run prints the report summary, then a real backfill, r
   for (const argv of [['undo'], ['undo', 'abc'], ['undo', '1', '2']]) {
     const ux = fakeIo({ env: env.env });
     assert.equal(await runCli([...argv, '--config', cfgPath], ux.io), 2);
-    assert.match(ux.err, /usage: mail-ai undo <run-id>/);
+    assert.match(ux.err, /usage: unburdened undo <run-id>/);
   }
 
   // explain after undo shows the undone label change and the undo row.
@@ -435,7 +435,7 @@ test('cli: the real entrypoint runs as a subprocess (help, check-config, exit co
   const help = spawnSync(process.execPath, [CLI_ENTRY, '--help'], spawnOpts);
   assert.equal(help.status, 0, help.stderr);
   assert.ok(help.stdout.includes('Usage:'));
-  assert.ok(help.stdout.includes('mail-ai backfill [--dry-run]'));
+  assert.ok(help.stdout.includes('unburdened backfill [--dry-run]'));
   assert.equal(help.stderr, '');
 
   const unknown = spawnSync(process.execPath, [CLI_ENTRY, 'nope'], spawnOpts);
@@ -444,18 +444,18 @@ test('cli: the real entrypoint runs as a subprocess (help, check-config, exit co
 
   const cfgPath = writeJson(dir, 'config.json', openAiConfigRaw());
   const baseEnv: NodeJS.ProcessEnv = { ...process.env };
-  for (const k of ['MAIL_AI_JMAP_USER', 'MAIL_AI_JMAP_PASS', 'MAIL_AI_API_KEY', 'MAIL_AI_CONFIG']) delete baseEnv[k];
+  for (const k of ['UNBURDENED_JMAP_USER', 'UNBURDENED_JMAP_PASS', 'UNBURDENED_API_KEY', 'UNBURDENED_CONFIG']) delete baseEnv[k];
 
   const missing = spawnSync(process.execPath, [CLI_ENTRY, 'check-config', '--config', cfgPath], { ...spawnOpts, env: baseEnv });
   assert.equal(missing.status, 1, missing.stderr);
   assert.match(missing.stdout, /MISSING/);
   assert.match(missing.stderr, /Config check failed/);
 
-  const secrets = { MAIL_AI_JMAP_USER: 'proc-user-SECRET-a', MAIL_AI_JMAP_PASS: 'proc-pass-SECRET-b', MAIL_AI_API_KEY: 'proc-key-SECRET-c' };
+  const secrets = { UNBURDENED_JMAP_USER: 'proc-user-SECRET-a', UNBURDENED_JMAP_PASS: 'proc-pass-SECRET-b', UNBURDENED_API_KEY: 'proc-key-SECRET-c' };
   const ok = spawnSync(process.execPath, [CLI_ENTRY, 'check-config', '--config', cfgPath], { ...spawnOpts, env: { ...baseEnv, ...secrets } });
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /Config OK/);
-  assert.match(ok.stdout, /Env MAIL_AI_API_KEY \(AI API key\): set/);
+  assert.match(ok.stdout, /Env UNBURDENED_API_KEY \(AI API key\): set/);
   for (const v of Object.values(secrets)) {
     assert.ok(!ok.stdout.includes(v) && !ok.stderr.includes(v), 'secret value must not be printed');
   }

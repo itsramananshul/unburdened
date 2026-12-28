@@ -32,19 +32,19 @@ import { SyncEngine } from './worker/sync.ts';
 import { undoRun } from './worker/undo.ts';
 import type { WorkerContext } from './worker/context.ts';
 
-export const USAGE = `mail-ai - background AI mail labeler for JMAP mailboxes
+export const USAGE = `unburdened - background AI mail labeler for JMAP mailboxes
 
 Usage:
-  mail-ai sync [--once]                    Run the worker (push + periodic reconcile); --once runs a single cycle
-  mail-ai backfill [--dry-run] [--since <ISO date>] [--limit <n>]
+  unburdened sync [--once]                    Run the worker (push + periodic reconcile); --once runs a single cycle
+  unburdened backfill [--dry-run] [--since <ISO date>] [--limit <n>]
                                            Classify older mail in batches; --dry-run only writes a report
-  mail-ai undo <run-id>                    Remove exactly the keywords and mailbox memberships a run added
-  mail-ai runs [--limit <n>]               List runs
-  mail-ai explain <email-id>               Show why an email got its labels
-  mail-ai check-config                     Validate the config file and check which env vars are set
+  unburdened undo <run-id>                    Remove exactly the keywords and mailbox memberships a run added
+  unburdened runs [--limit <n>]               List runs
+  unburdened explain <email-id>               Show why an email got its labels
+  unburdened check-config                     Validate the config file and check which env vars are set
 
 Global options:
-  --config <path>   Config file (default: $MAIL_AI_CONFIG or ./mail-ai.config.json)
+  --config <path>   Config file (default: $UNBURDENED_CONFIG or ./unburdened.config.json)
   --help            Show this help
 
 Secrets are read only from environment variables named in the config file.`;
@@ -296,7 +296,7 @@ async function cmdUndo(configPath: string, args: string[], io: CliIO): Promise<n
   }
   const idRaw = flags.positionals[0];
   if (!idRaw || !/^\d+$/.test(idRaw) || flags.positionals.length > 1) {
-    io.stderr('usage: mail-ai undo <run-id>\n');
+    io.stderr('usage: unburdened undo <run-id>\n');
     return 2;
   }
   const config = loadValidated(configPath, io);
@@ -358,7 +358,7 @@ function cmdExplain(configPath: string, args: string[], io: CliIO): number {
   }
   const emailId = flags.positionals[0];
   if (!emailId || flags.positionals.length > 1) {
-    io.stderr('usage: mail-ai explain <email-id>\n');
+    io.stderr('usage: unburdened explain <email-id>\n');
     return 2;
   }
   const config = loadValidated(configPath, io);
@@ -391,7 +391,7 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
       }
     }
     const cwd = io.cwd ?? process.cwd();
-    const chosen = configPath ?? io.env.MAIL_AI_CONFIG ?? 'mail-ai.config.json';
+    const chosen = configPath ?? io.env.UNBURDENED_CONFIG ?? 'unburdened.config.json';
     const configFullPath = isAbsolute(chosen) ? chosen : resolve(cwd, chosen);
     const command = rest[0];
     if (!command || command === 'help' || rest.includes('--help') || rest.includes('-h')) {
