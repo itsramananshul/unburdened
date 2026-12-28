@@ -7,6 +7,7 @@ import { BINDINGS, displayKeys, eventStep, lookup } from './inbox-keys.js';
 import { enqueue, replayPlan, requestFor } from './inbox-queue.js';
 import { matchSnippets } from './inbox-snippets.js';
 import { openCompose } from './inbox-compose.js';
+import { buttonName, nodes, overflowPlan } from './inbox-dom.js';
 
 const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
 const QUEUE_KEY = 'ub-inbox-queue';
@@ -49,13 +50,14 @@ const ICONS = {
   compose: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4',
   clip: 'M8 12l6-6a3 3 0 014 4l-8 8a5 5 0 01-7-7l7-7',
   inboxZero: 'M4 13l3-8h10l3 8v6H4zM4 13h5l1 2h4l1-2h5M9 9l2 2 4-4',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
 };
 function icon(name, label) {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-width', name === 'more' ? '3.2' : '1.8');
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   if (label) {
@@ -533,10 +535,12 @@ export async function mountInbox(root, params, ui) {
       const q = `label:"${l.name}"`;
       return h('li', null, h('a', { href: hrefFor({ q }), 'aria-current': v.q === q ? 'page' : null }, dot, h('span', { class: 'name', text: l.name })));
     });
+    // Inbox settings is in the main menu; it is not repeated here.
     foldersEl.replaceChildren(
-      h('div', null, h('h2', { text: 'Folders' }), h('ul', null, folderLinks)),
-      labelLinks.length ? h('div', null, h('h2', { text: 'Labels' }), h('ul', null, labelLinks)) : null,
-      h('div', null, h('h2', { text: 'More' }), h('ul', null, h('li', null, h('a', { href: '#/mail-settings' }, h('span', { class: 'name', text: 'Inbox settings' }))))),
+      ...nodes(
+        h('div', null, h('h2', { text: 'Folders' }), h('ul', null, folderLinks)),
+        labelLinks.length ? h('div', null, h('h2', { text: 'Labels' }), h('ul', null, labelLinks)) : null,
+      ),
     );
   }
   function renderTabs() {
@@ -598,7 +602,28 @@ export async function mountInbox(root, params, ui) {
   }
 
   // ---------- the list (virtualized) ----------
-  const rowHeight = () => (window.matchMedia('(max-width: 860px)').matches ? 84 : 76);
+  // The row height is measured from a hidden sample row, so the sender, subject and snippet
+  // lines always fit, whatever the text size (browser setting or zoom) and layout.
+  let rowMeasure = { key: '', px: 76 };
+  const rowHeight = () => {
+    const key = `${getComputedStyle(document.documentElement).fontSize}|${window.matchMedia('(max-width: 860px)').matches ? 'n' : 'w'}`;
+    if (rowMeasure.key === key) return rowMeasure.px;
+    const probe = h(
+      'div',
+      { class: 'ib-row unread probe', 'aria-hidden': 'true' },
+      h('span', { class: 'unread-dot' }),
+      h('span', { class: 'who', text: 'Sample' }),
+      h('span', { class: 'meta' }, h('time', { text: '12:00' })),
+      h('span', { class: 'subj', text: 'Sample' }),
+      h('span', { class: 'line3' }, h('span', { class: 'lbl', text: 'Sample' }), h('span', { class: 'snippet', text: 'Sample' })),
+    );
+    listEl.append(probe);
+    const px = Math.ceil(probe.getBoundingClientRect().height);
+    probe.remove();
+    rowMeasure = { key, px: px > 0 ? Math.max(56, px) : 76 };
+    listEl.style.setProperty('--ib-row', `${rowMeasure.px}px`);
+    return rowMeasure.px;
+  };
   let rafPending = false;
   function renderList() {
     if (rafPending) return;
@@ -788,36 +813,129 @@ export async function mountInbox(root, params, ui) {
     if (nextItem && state.online) fetchThread(nextItem.threadId).catch(() => undefined);
   }
 
+  /**
+   * The conversation toolbar: one line of icon buttons, each with a visible tooltip and an
+   * accessible name that includes its shortcut. What does not fit moves into a "More actions"
+   * menu, lowest priority first (see overflowPlan).
+   */
+  let toolbarObserver = null;
+  function buildToolbar(defs) {
+    const menuId = `ib-more-${Date.now()}`;
+    const toolbar = h('div', { class: 'ib-toolbar', role: 'toolbar', 'aria-label': 'Conversation actions' });
+    const menu = h('div', { class: 'ib-menu', role: 'menu', id: menuId, 'aria-label': 'More actions', hidden: true });
+    const moreBtn = h('button', {
+      type: 'button',
+      class: 'btn ghost tip',
+      'aria-label': 'More actions',
+      'data-tip': 'More actions',
+      'aria-haspopup': 'menu',
+      'aria-expanded': 'false',
+      'aria-controls': menuId,
+      hidden: true,
+      onclick: () => (menu.hidden ? openMenu() : closeMenu()),
+    });
+    moreBtn.append(icon('more'));
+    const acts = defs.map((d) => {
+      if (d.sep) return { ...d, el: h('span', { class: 'sep', 'aria-hidden': 'true' }) };
+      const shortcut = displayKeys(d.keys, isMac);
+      const b = h('button', {
+        type: 'button',
+        class: `btn ghost tip${d.cls ? ` ${d.cls}` : ''}`,
+        'aria-label': buttonName(d.label, shortcut),
+        'data-tip': `${d.label} · ${shortcut}`,
+        'aria-pressed': d.pressed === undefined ? null : d.pressed ? 'true' : 'false',
+        onclick: d.run,
+      });
+      b.setAttribute('aria-keyshortcuts', d.keys.split('+').map((p) => (p === 'shift' ? 'Shift' : p.toUpperCase())).join('+'));
+      b.append(icon(d.icon));
+      return { ...d, el: b, shortcut };
+    });
+    let moved = [];
+    const onOutside = (e) => {
+      if (!menu.contains(e.target) && e.target !== moreBtn && !moreBtn.contains(e.target)) closeMenu();
+    };
+    function closeMenu(focusBack) {
+      if (menu.hidden) return;
+      menu.hidden = true;
+      moreBtn.setAttribute('aria-expanded', 'false');
+      document.removeEventListener('pointerdown', onOutside, true);
+      if (focusBack) moreBtn.focus();
+    }
+    function openMenu() {
+      menu.replaceChildren(
+        ...moved.map((a) =>
+          h('button', { type: 'button', role: 'menuitem', tabindex: '-1', 'aria-keyshortcuts': a.el.getAttribute('aria-keyshortcuts'), onclick: () => { closeMenu(); a.run(); } }, icon(a.icon), h('span', { class: 't', text: a.label }), h('kbd', { text: a.shortcut })),
+        ),
+      );
+      menu.hidden = false;
+      moreBtn.setAttribute('aria-expanded', 'true');
+      document.addEventListener('pointerdown', onOutside, true);
+      const first = menu.querySelector('[role="menuitem"]');
+      if (first) first.focus();
+    }
+    menu.addEventListener('keydown', (e) => {
+      const items = [...menu.querySelectorAll('[role="menuitem"]')];
+      const at = items.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const next = items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length];
+        if (next) next.focus();
+      } else if (e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        const next = e.key === 'Home' ? items[0] : items[items.length - 1];
+        if (next) next.focus();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeMenu(true);
+      } else if (e.key === 'Tab') closeMenu();
+    });
+    const fit = () => {
+      if (!toolbar.isConnected) return;
+      for (const a of acts) a.el.hidden = false;
+      moreBtn.hidden = false;
+      const moreWidth = moreBtn.offsetWidth;
+      moreBtn.hidden = true;
+      const gap = parseFloat(getComputedStyle(toolbar).columnGap) || 4;
+      const shown = acts.filter((a) => a.el.getClientRects().length > 0);
+      const hide = new Set(overflowPlan(shown.map((a) => ({ key: a.key, width: a.el.offsetWidth, priority: a.priority })), toolbar.clientWidth, gap, moreWidth));
+      for (const a of acts) if (hide.has(a.key)) a.el.hidden = true;
+      moved = acts.filter((a) => hide.has(a.key) && !a.sep);
+      moreBtn.hidden = moved.length === 0;
+      if (moved.length === 0) closeMenu();
+      // Tooltips of the last buttons open towards the left, so they are not cut off.
+      const visible = [...acts.filter((a) => !a.el.hidden && !a.sep).map((a) => a.el), ...(moreBtn.hidden ? [] : [moreBtn])];
+      visible.forEach((el, i) => el.classList.toggle('tip-end', i >= visible.length - 3));
+    };
+    toolbar.append(...acts.map((a) => a.el), moreBtn, menu, h('div', { class: 'slot', 'data-slot': 'thread-header', 'aria-label': 'More actions' }));
+    if (toolbarObserver) toolbarObserver.disconnect();
+    toolbarObserver = new ResizeObserver(() => fit());
+    toolbarObserver.observe(toolbar);
+    requestAnimationFrame(fit);
+    return toolbar;
+  }
+
   function renderThread(thread) {
     const last = thread.messages[thread.messages.length - 1];
-    const toolbar = h('div', { class: 'ib-toolbar', role: 'toolbar', 'aria-label': 'Conversation actions' });
-    const tb = (iconName, label, keys, run, extra = {}) => {
-      const b = h('button', { type: 'button', class: 'btn ghost', title: keys ? `${label} (${displayKeys(keys, isMac)})` : label, 'aria-label': label, onclick: run, ...extra });
-      if (keys) b.setAttribute('aria-keyshortcuts', keys.replace(/^shift\+/, 'Shift+').toUpperCase());
-      b.append(icon(iconName));
-      return b;
-    };
     const inJunk = last && roleBox('junk') && last.mailboxIds.includes(roleBox('junk').id);
     const item = state.items.find((t) => t.threadId === thread.threadId);
     const flagged = item ? item.flagged : thread.messages.some((m) => m.keywords.includes('$flagged'));
-    toolbar.append(
-      tb('back', 'Back to the list', 'u', () => go({ thread: null }), { class: 'btn ghost back-btn' }),
-      tb('archive', 'Archive', 'e', () => doAction('archive')),
-      tb('trash', 'Move to Trash', '#', () => doAction('trash')),
-      tb('spam', inJunk ? 'Not spam' : 'Mark as spam', '!', () => doAction('spam')),
-      h('span', { class: 'sep', 'aria-hidden': 'true' }),
-      tb('move', 'Move to folder', 'v', () => pickMove()),
-      tb('label', 'Label', 'l', () => pickLabel()),
-      tb('snooze', 'Snooze', 'h', () => pickSnooze()),
-      tb('star', flagged ? 'Remove star' : 'Star', 's', () => doAction('star'), { 'aria-pressed': flagged ? 'true' : 'false' }),
-      tb('unread', 'Mark unread', 'shift+u', () => doAction('unread')),
-      tb('mute', thread.muted ? 'Unmute' : 'Mute conversation', 'm', () => doMute()),
-      h('span', { class: 'sep', 'aria-hidden': 'true' }),
-      tb('reply', 'Reply', 'r', () => compose({ mode: 'reply', emailId: last.id })),
-      tb('replyAll', 'Reply all', 'a', () => compose({ mode: 'replyAll', emailId: last.id })),
-      tb('forward', 'Forward', 'f', () => compose({ mode: 'forward', emailId: last.id })),
-      h('div', { class: 'slot', 'data-slot': 'thread-header', 'aria-label': 'More actions' }),
-    );
+    const toolbar = buildToolbar([
+      { key: 'back', icon: 'back', label: 'Back to the list', keys: 'u', run: () => go({ thread: null }), cls: 'back-btn', priority: Infinity },
+      { key: 'archive', icon: 'archive', label: 'Archive', keys: 'e', run: () => doAction('archive'), priority: 100 },
+      { key: 'trash', icon: 'trash', label: 'Move to Trash', keys: '#', run: () => doAction('trash'), priority: 90 },
+      { key: 'spam', icon: 'spam', label: inJunk ? 'Not spam' : 'Mark as spam', keys: '!', run: () => doAction('spam'), priority: 30 },
+      { key: 'sep1', sep: true, priority: 15 },
+      { key: 'move', icon: 'move', label: 'Move to folder', keys: 'v', run: () => pickMove(), priority: 50 },
+      { key: 'label', icon: 'label', label: 'Label', keys: 'l', run: () => pickLabel(), priority: 60 },
+      { key: 'snooze', icon: 'snooze', label: 'Snooze', keys: 'h', run: () => pickSnooze(), priority: 45 },
+      { key: 'star', icon: 'star', label: flagged ? 'Remove star' : 'Star', keys: 's', run: () => doAction('star'), pressed: flagged, priority: 40 },
+      { key: 'unread', icon: 'unread', label: 'Mark unread', keys: 'shift+u', run: () => doAction('unread'), priority: 20 },
+      { key: 'mute', icon: 'mute', label: thread.muted ? 'Unmute' : 'Mute conversation', keys: 'm', run: () => doMute(), priority: 10 },
+      { key: 'sep2', sep: true, priority: 16 },
+      { key: 'reply', icon: 'reply', label: 'Reply', keys: 'r', run: () => compose({ mode: 'reply', emailId: last.id }), priority: 95 },
+      { key: 'replyAll', icon: 'replyAll', label: 'Reply all', keys: 'a', run: () => compose({ mode: 'replyAll', emailId: last.id }), priority: 85 },
+      { key: 'forward', icon: 'forward', label: 'Forward', keys: 'f', run: () => compose({ mode: 'forward', emailId: last.id }), priority: 80 },
+    ]);
     const labelChips = (item ? item.labels : []).map((kw) => {
       const l = labelBy(kw);
       const dot = h('span', { class: 'dot', 'aria-hidden': 'true' });
@@ -905,13 +1023,15 @@ export async function mountInbox(root, params, ui) {
       m.canUnsubscribe ? h('button', { type: 'button', class: 'btn small ghost', text: 'Unsubscribe…', onclick: () => doUnsubscribe(m) }) : null,
       m.receiptRequested && !m.fromMe ? h('span', { class: 'muted small', text: 'The sender asked for a read receipt. None is sent.' }) : null,
     );
-    article.append(headEl, body, atts, foot);
+    article.append(...nodes(headEl, body, atts, foot));
     function loadBody(images) {
       article.dataset.loaded = '1';
       if (!m.hasHtml) {
         body.replaceChildren(
-          h('div', { class: 'ib-text' }, linkify(m.text || '', h)),
-          m.quoted ? h('details', { class: 'ib-quote' }, h('summary', { text: 'Show quoted text' }), h('div', { class: 'ib-text' }, linkify(m.quoted, h))) : null,
+          ...nodes(
+            h('div', { class: 'ib-text' }, linkify(m.text || '', h)),
+            m.quoted ? h('details', { class: 'ib-quote' }, h('summary', { text: 'Show quoted text' }), h('div', { class: 'ib-text' }, linkify(m.quoted, h))) : null,
+          ),
         );
         return;
       }
@@ -947,6 +1067,7 @@ export async function mountInbox(root, params, ui) {
         if (blocked > 0 && !images) {
           const sender = from ? from.email : '';
           bar.replaceChildren(
+            ...nodes(
             h('span', { text: `${blocked} remote image${blocked === 1 ? ' is' : 's are'} hidden. Loading them tells the sender you opened this.` }),
             h('button', { type: 'button', class: 'btn small', text: 'Show images', onclick: () => loadBody(true) }),
             sender
@@ -964,6 +1085,7 @@ export async function mountInbox(root, params, ui) {
                   },
                 })
               : null,
+            ),
           );
           bar.hidden = false;
         } else bar.hidden = true;
@@ -981,6 +1103,7 @@ export async function mountInbox(root, params, ui) {
       const p = await api('GET', `/api/mail/person?email=${encodeURIComponent(who.email)}`);
       if (!el.isConnected) return;
       el.replaceChildren(
+        ...nodes(
         h('h2', { text: p.name || who.name || p.email }),
         h('p', { class: 'muted small' }, h('a', { href: `mailto:${p.email}`, text: p.email })),
         h('p', { class: 'kv' }, h('strong', { text: 'Conversations: ' }), p.threads === null ? 'unknown' : String(p.threads)),
@@ -990,6 +1113,7 @@ export async function mountInbox(root, params, ui) {
           : null,
         p.card ? h('div', null, h('h3', { class: 'small muted', text: 'Contact card' }), h('ul', null, h('li', { text: p.card.name || '(no name)' }), p.card.emails.map((e) => h('li', { class: 'muted', text: e })))) : null,
         h('p', { class: 'hint', text: 'From your own mail and contacts only. Nothing is looked up elsewhere.' }),
+        ),
       );
     } catch {
       /* the sidebar is optional */

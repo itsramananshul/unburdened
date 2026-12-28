@@ -592,7 +592,12 @@ export async function openCompose(opts, ctx) {
   const track = settings.tracking && settings.tracking.enabled ? h('input', { type: 'checkbox' }) : null;
   const remindHint = !boot.followUps.enabled || !boot.workerRunning ? 'Reminders need follow-ups switched on and the worker running.' : null;
 
-  const sendBtn = h('button', { type: 'button', class: 'btn primary', onclick: () => send() }, 'Send ', h('kbd', { text: ctx.isMac ? '⌘↵' : 'Ctrl↵', 'aria-hidden': 'true' }));
+  const sendBtn = h(
+    'button',
+    { type: 'button', class: 'btn primary send-btn', 'aria-keyshortcuts': ctx.isMac ? 'Meta+Enter' : 'Control+Enter', onclick: () => send() },
+    h('span', { text: 'Send' }),
+    h('kbd', { class: 'kbd-hint', text: ctx.isMac ? '⌘ ↵' : 'Ctrl ↵', 'aria-hidden': 'true' }),
+  );
   sendBtn.setAttribute('aria-keyshortcuts', ctx.isMac ? 'Meta+Enter' : 'Control+Enter');
   const closeBtn = h('button', { type: 'button', class: 'btn ghost small', 'aria-label': 'Close (the draft is kept)', text: 'Close', onclick: () => close(true) });
   const discardBtn = h('button', { type: 'button', class: 'btn ghost small danger', text: 'Discard', onclick: () => discard() });
