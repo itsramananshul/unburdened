@@ -53,7 +53,8 @@ Usage:
   unburdened sync [--once]                    Run the worker (push + periodic reconcile); --once runs a single cycle
   unburdened backfill [--dry-run] [--since <ISO date>] [--limit <n>]
                                            Classify older mail in batches; --dry-run only writes a report
-  unburdened undo <run-id>                    Remove exactly the keywords and mailbox memberships a run added, or restore auto-archived mail to Inbox
+  unburdened undo <run-id>                    Remove exactly the keywords and mailbox memberships a run added, restore
+                                           auto-archived or filed mail to Inbox, or remove an automatic reply draft
   unburdened runs [--limit <n>]               List runs
   unburdened explain <email-id>               Show why an email got its labels and priority
   unburdened snoozes [--status <s>] [--limit <n>]
@@ -63,7 +64,8 @@ Usage:
   unburdened briefing --now [--dry-run]       Build today's daily briefing now; --dry-run only prints it
   unburdened archive-rules                    Show what each auto-archive rule would archive
   unburdened check-config                     Validate the config file and check which env vars are set
-  unburdened serve                            Start everything for the agent: HTTP API and MCP server (JMAP only)
+  unburdened serve                            Start the agent HTTP API and MCP server (JMAP only), plus the
+                                           background worker when worker.enabled is true
   unburdened agent-api                        Serve the agent HTTP API until Ctrl+C (JMAP only)
   unburdened agent-mcp                        Serve the agent MCP server over HTTP until Ctrl+C (JMAP only)
 
@@ -215,6 +217,26 @@ function cmdCheckConfig(configPath: string, io: CliIO): number {
       ? `  Webhook: enabled, url ${config.webhook.url}, secret env ${config.webhook.secretEnv}\n`
       : '  Webhook: disabled\n',
   );
+  const fi = config.filing;
+  const fiApproved = fi.rules.filter((r) => r.approved).length;
+  io.stdout(
+    fi.enabled
+      ? `  Filing: enabled, rules: ${fi.rules.length} (${fiApproved} approved, ${fi.rules.length - fiApproved} log-only)\n`
+      : '  Filing: disabled\n',
+  );
+  io.stdout(config.summaries.enabled ? `  Summaries: enabled, up to ${config.summaries.maxChars} characters\n` : '  Summaries: disabled\n');
+  io.stdout(
+    config.reminders.enabled
+      ? `  Reminders: enabled, label ${config.reminders.label}, after ${config.reminders.hours} hour(s) without a reply\n`
+      : '  Reminders: disabled\n',
+  );
+  const ad = config.autoDrafts;
+  io.stdout(
+    ad.enabled
+      ? `  Reply drafts: enabled, label ${ad.label}, from ${ad.from}${ad.senders.length > 0 ? `, senders: ${ad.senders.length}` : ''}${ad.labels.length > 0 ? `, labels: ${ad.labels.join(', ')}` : ''} (saved as drafts, never sent)\n`
+      : '  Reply drafts: disabled\n',
+  );
+  io.stdout(config.worker.enabled ? '  Worker in serve: enabled\n' : '  Worker in serve: disabled (run `unburdened sync` separately)\n');
   for (const v of requiredEnvVars(config)) {
     const set = isEnvSet(io.env, v.name);
     io.stdout(`  Env ${v.name} (${v.purpose}): ${set ? 'set' : v.required ? 'MISSING' : 'not set'}\n`);
@@ -239,10 +261,11 @@ function printSyncCycle(r: Awaited<ReturnType<SyncEngine['runCycle']>>, io: CliI
     `  jobs: ${r.drain.processed} processed, ${r.drain.applied} applied, ${r.drain.unchanged} unchanged, ${r.drain.failed} failed, ${r.drain.dead} dead${r.drain.gone ? `, ${r.drain.gone} gone` : ''}\n`,
   );
   const s = r.scheduler;
-  if (s && (s.snoozesClaimed > 0 || s.followUpsClaimed > 0 || s.briefing !== null)) {
+  if (s && (s.snoozesClaimed > 0 || s.followUpsClaimed > 0 || s.remindersClaimed > 0 || s.briefing !== null)) {
     const parts: string[] = [];
     if (s.snoozesClaimed > 0) parts.push(`snoozes returned ${s.snoozesReturned}, cancelled ${s.snoozesCancelled}, failed ${s.snoozesFailed} of ${s.snoozesClaimed}`);
     if (s.followUpsClaimed > 0) parts.push(`follow-ups notified ${s.followUpsNotified}, cancelled ${s.followUpsCancelled}, failed ${s.followUpsFailed} of ${s.followUpsClaimed}`);
+    if (s.remindersClaimed > 0) parts.push(`reminders notified ${s.remindersNotified}, cancelled ${s.remindersCancelled}, failed ${s.remindersFailed} of ${s.remindersClaimed}`);
     if (s.briefing !== null) parts.push(`briefing ${s.briefing}`);
     io.stdout(`  autopilot: ${parts.join('; ')}\n`);
   }
@@ -683,7 +706,7 @@ function cmdArchiveRules(configPath: string, args: string[], io: CliIO): number 
 type ServerKind = 'api' | 'mcp';
 
 /** Start the listed servers on one shared runtime, so they see the same pending actions. */
-async function cmdAgentServer(kinds: ServerKind[], configPath: string, args: string[], io: CliIO): Promise<number> {
+async function cmdAgentServer(kinds: ServerKind[], configPath: string, args: string[], io: CliIO, withWorker = false): Promise<number> {
   const flags = parseFlags(args);
   if (flags.error) {
     io.stderr(`error: ${flags.error}\n`);
@@ -702,6 +725,10 @@ async function cmdAgentServer(kinds: ServerKind[], configPath: string, args: str
   const wanted = kinds.map((kind) => ({ kind, token: resolveApiToken(config[kind].tokenEnv, io.env) }));
   const runtime = createRuntimeFromConfig(config, { env: io.env, ...(io.fetchImpl ? { fetchImpl: io.fetchImpl } : {}) });
   const servers: { url: string; close: () => Promise<void> }[] = [];
+  // `serve` also runs the background worker in the same process when worker.enabled is set.
+  // Its log lines go to stderr so stdout stays the list of server URLs.
+  let workerCtx: WorkerContext | null = null;
+  let worker: { stop: () => Promise<void> } | null = null;
   try {
     for (const { kind, token } of wanted) {
       servers.push(
@@ -725,6 +752,10 @@ async function cmdAgentServer(kinds: ServerKind[], configPath: string, args: str
     process.once('SIGTERM', onStop);
     io.stopSignal?.addEventListener('abort', onStop, { once: true });
     if (io.stopSignal?.aborted) onStop();
+    if (withWorker && config.worker.enabled) {
+      workerCtx = openContext(config, io);
+      worker = startWorker(workerCtx, { onLog: (m) => io.stderr(`[${new Date().toISOString()}] worker: ${m}\n`) });
+    }
     for (const server of servers) io.stdout(`${server.url}\n`);
     await stopped;
     process.removeListener('SIGINT', onStop);
@@ -732,6 +763,8 @@ async function cmdAgentServer(kinds: ServerKind[], configPath: string, args: str
     io.stopSignal?.removeEventListener('abort', onStop);
     return 0;
   } finally {
+    if (worker) await worker.stop();
+    if (workerCtx) await closeContext(workerCtx);
     // Also reached when the second server cannot start, so the first one is not left listening.
     await Promise.all(servers.map((server) => server.close()));
     runtime.close();
@@ -790,7 +823,7 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
       case 'archive-rules':
         return cmdArchiveRules(configFullPath, cmdArgs, io);
       case 'serve':
-        return await cmdAgentServer(['api', 'mcp'], configFullPath, cmdArgs, io);
+        return await cmdAgentServer(['api', 'mcp'], configFullPath, cmdArgs, io, true);
       case 'agent-api':
         return await cmdAgentServer(['api'], configFullPath, cmdArgs, io);
       case 'agent-mcp':
