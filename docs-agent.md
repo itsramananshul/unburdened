@@ -43,8 +43,8 @@ Three new top-level sections. All are optional.
     "baseUrl": "https://model.example.test/v1",
     "model": "example-model",
     "apiKeyEnv": "UNBURDENED_AGENT_API_KEY",
-    "maxSteps": 8,
-    "timeLimitMs": 30000,
+    "maxSteps": 16,
+    "timeLimitMs": 180000,
     "autoApprove": ["read-only"],
     "requireApprovalFor": [],
     "undoSendSeconds": 10,
@@ -83,8 +83,8 @@ Authorization header). `"fake"` is accepted for tests only.
 | --- | --- | --- |
 | `provider` | from `ai.provider` | `"openai-compatible"` or `"fake"` |
 | `baseUrl`, `model`, `apiKeyEnv`, `allowedBaseUrls`, `allowedModelPrefixes`, `timeoutMs`, `temperature`, `maxTokens`, `maxBodyChars` | from `ai` | see `src/config.ts` rules; URLs must not contain credentials; env vars are names only |
-| `maxSteps` | 8 | 1–50 model calls per ask |
-| `timeLimitMs` | 30000 | 100–600000 ms per ask |
+| `maxSteps` | 16 | 1–50 model calls per ask |
+| `timeLimitMs` | 180000 | 100–600000 ms per ask (real models often take 5–15 s per step) |
 | `autoApprove` | `["read-only"]` | entries from `"read-only"`, `"drafts"`, `"mutating"`, `"send"`, `"destructive"`, `"all"`, or a tool name |
 | `requireApprovalFor` | `[]` | tool names that always need explicit approval of a pending action |
 | `undoSendSeconds` | 10 | 0–600; 0 sends immediately |

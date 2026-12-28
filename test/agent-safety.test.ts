@@ -708,7 +708,7 @@ test('config: agent section defaults, fallback to ai, and validation', async () 
     assert.deepEqual(defaults.requireApprovalFor, []);
     assert.equal(defaults.undoSendSeconds, 10);
     assert.equal(defaults.maxBulkEmails, 500);
-    assert.equal(defaults.maxSteps, 8);
+    assert.equal(defaults.maxSteps, 16);
     assert.ok(defaults.pendingTtlMs > 0);
     assert.equal(defaults.needsReplyLabel, 'needs-reply');
 

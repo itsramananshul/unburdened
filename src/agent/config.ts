@@ -24,8 +24,8 @@ import { ALL_TOOL_NAMES, ALWAYS_APPROVAL_TOOLS, type ToolCategory } from './tool
 
 export type AgentProviderKind = 'openai-compatible' | 'fake';
 
-export const AGENT_DEFAULT_MAX_STEPS = 8;
-export const AGENT_DEFAULT_TIME_LIMIT_MS = 30000;
+export const AGENT_DEFAULT_MAX_STEPS = 16;
+export const AGENT_DEFAULT_TIME_LIMIT_MS = 180000;
 export const AGENT_DEFAULT_PENDING_TTL_MS = 600000;
 export const AGENT_DEFAULT_MAX_EMAILS_PER_TOOL_CALL = 20;
 export const AGENT_DEFAULT_MAX_TOOL_RESULT_CHARS = 16000;
