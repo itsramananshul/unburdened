@@ -5,6 +5,10 @@
 
 import { readFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
+import { AgentConfigError, parseAgentConfig, type AgentConfig } from './agent/config.ts';
+import { parseApiConfig, type ApiConfig } from './api/config.ts';
+import { parseMcpConfig, type McpConfig } from './mcp/config.ts';
+import { ConfigError } from './config-error.ts';
 
 export const DEFAULT_API_KEY_ENV = 'UNBURDENED_API_KEY';
 export const DEFAULT_FAKE_MODEL = 'fake-model';
@@ -12,14 +16,7 @@ export const KEYWORD_MAX_LENGTH = 128;
 
 export type EnvMap = Record<string, string | undefined>;
 
-export class ConfigError extends Error {
-  errors: string[];
-  constructor(errors: string[]) {
-    super('Invalid configuration:\n' + errors.map((e) => ` - ${e}`).join('\n'));
-    this.name = 'ConfigError';
-    this.errors = errors;
-  }
-}
+export { ConfigError };
 
 export interface JmapAuthBasic {
   type: 'basic';
@@ -40,6 +37,21 @@ export interface JmapConfig {
   reconcileIntervalMs: number;
   reconnectMinMs: number;
   reconnectMaxMs: number;
+}
+
+export type ImapAuthConfig =
+  | { type: 'basic'; userEnv: string; passEnv: string }
+  | { type: 'bearer'; userEnv: string; tokenEnv: string };
+
+export interface ImapConfig {
+  host: string;
+  /** Null uses the default for the security mode (993 for tls, 143 otherwise). */
+  port: number | null;
+  security: 'tls' | 'starttls' | 'none';
+  auth: ImapAuthConfig;
+  /** SQLite file for the IMAP backend's local index. */
+  indexPath: string;
+  pollIntervalMs: number;
 }
 
 export interface FakeRuleConfig {
@@ -235,7 +247,10 @@ export interface WebhookConfig {
 
 export interface AppConfig {
   configPath: string;
+  /** Holds defaults only when the imap section is used instead. */
   jmap: JmapConfig;
+  /** Set when the config uses an IMAP server instead of JMAP. */
+  imap: ImapConfig | null;
   ai: AiConfig;
   labels: {
     keywordPrefix: string;
@@ -257,6 +272,9 @@ export interface AppConfig {
   followUps: FollowUpsConfig;
   briefing: BriefingConfig;
   webhook: WebhookConfig;
+  agent: AgentConfig;
+  api: ApiConfig;
+  mcp: McpConfig;
   /** Derived: every configured label, keyed by label id. */
   labelIndex: LabelIndex;
 }
@@ -518,6 +536,10 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     'followUps',
     'briefing',
     'webhook',
+    'imap',
+    'agent',
+    'api',
+    'mcp',
     '$schema',
   ];
   for (const k of Object.keys(raw)) {
@@ -534,7 +556,12 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     reconnectMinMs: 1000,
     reconnectMaxMs: 30000,
   };
-  if (!isObj(raw.jmap)) {
+  if (raw.imap !== undefined && raw.jmap !== undefined) {
+    errors.push('configure either jmap or imap, not both');
+  }
+  if (raw.jmap === undefined && raw.imap !== undefined) {
+    // IMAP backend: parsed below.
+  } else if (!isObj(raw.jmap)) {
     errors.push('jmap is required and must be an object');
   } else {
     const j = raw.jmap;
@@ -589,6 +616,9 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
       reconnectMaxMs,
     };
   }
+
+  // ---- imap ----
+  const imap = raw.imap === undefined ? null : parseImap(errors, warnings, raw.imap, baseDir);
 
   // ---- ai ----
   let ai: AiConfig = {
@@ -1478,9 +1508,24 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     }
   }
 
+  // ---- agent / api / mcp ----
+  const api = parseApiConfig(raw.api, errors);
+  const mcp = parseMcpConfig(raw.mcp, errors);
+  const agentOpts = { needsReplyLabel: briefing.needsReplyLabel };
+  let agent: AgentConfig;
+  try {
+    agent = parseAgentConfig(raw.agent, ai, agentOpts);
+  } catch (err) {
+    if (!(err instanceof AgentConfigError)) throw err;
+    errors.push(...err.errors);
+    // Placeholder only: errors is non-empty, so this config is never returned.
+    agent = parseAgentConfig(undefined, { ...ai, provider: 'fake' }, agentOpts);
+  }
+
   const config: AppConfig = {
     configPath,
     jmap,
+    imap,
     ai,
     labels: labelsCfg,
     rules,
@@ -1495,11 +1540,48 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     followUps,
     briefing,
     webhook,
+    agent,
+    api,
+    mcp,
     labelIndex,
   };
   if (errors.length > 0) throw new ConfigError(errors);
   (config as AppConfig & { warnings?: string[] }).warnings = warnings;
   return config;
+}
+
+function parseImap(errors: string[], warnings: string[], raw: unknown, baseDir: string): ImapConfig | null {
+  if (!isObj(raw)) {
+    errors.push('imap must be an object');
+    return null;
+  }
+  for (const k of Object.keys(raw)) {
+    if (!['host', 'port', 'security', 'auth', 'indexPath', 'pollIntervalMs'].includes(k)) warnings.push(`unknown key imap.${k} ignored`);
+  }
+  const host = expectString(errors, 'imap.host', raw.host) ?? '';
+  const port = raw.port === undefined ? null : optNumber(errors, 'imap.port', raw.port, 993, { min: 1, max: 65535, integer: true });
+  let security: ImapConfig['security'] = 'tls';
+  if (raw.security !== undefined) {
+    if (raw.security === 'tls' || raw.security === 'starttls' || raw.security === 'none') security = raw.security;
+    else errors.push('imap.security must be "tls", "starttls" or "none"');
+  }
+  if (security === 'none' && !['127.0.0.1', '::1', 'localhost'].includes(host)) {
+    errors.push('imap.security "none" is only allowed for a loopback host');
+  }
+  let auth: ImapAuthConfig = { type: 'basic', userEnv: 'UNBURDENED_IMAP_USER', passEnv: 'UNBURDENED_IMAP_PASS' };
+  const a = raw.auth;
+  if (!isObj(a) || (a.type !== 'basic' && a.type !== 'bearer')) {
+    errors.push('imap.auth is required and imap.auth.type must be "basic" or "bearer"');
+  } else {
+    const userEnv = optEnvName(errors, 'imap.auth.userEnv', a.userEnv, 'UNBURDENED_IMAP_USER')!;
+    auth =
+      a.type === 'basic'
+        ? { type: 'basic', userEnv, passEnv: optEnvName(errors, 'imap.auth.passEnv', a.passEnv, 'UNBURDENED_IMAP_PASS')! }
+        : { type: 'bearer', userEnv, tokenEnv: optEnvName(errors, 'imap.auth.tokenEnv', a.tokenEnv, 'UNBURDENED_IMAP_TOKEN')! };
+  }
+  const indexPath = optString(errors, 'imap.indexPath', raw.indexPath) ?? 'unburdened-imap.db';
+  const pollIntervalMs = optNumber(errors, 'imap.pollIntervalMs', raw.pollIntervalMs, 60000, { min: 50 });
+  return { host, port, security, auth, indexPath: resolvePath(baseDir, indexPath), pollIntervalMs };
 }
 
 export function configWarnings(config: AppConfig): string[] {
@@ -1616,7 +1698,15 @@ export function labelIdFromKeyword(keyword: string, prefix: string): string | nu
 /** Environment variables this config needs, with why. Never holds values. */
 export function requiredEnvVars(config: AppConfig): { name: string; purpose: string; required: boolean }[] {
   const vars: { name: string; purpose: string; required: boolean }[] = [];
-  if (config.jmap.auth.type === 'basic') {
+  if (config.imap) {
+    const auth = config.imap.auth;
+    vars.push({ name: auth.userEnv, purpose: 'IMAP username', required: true });
+    vars.push(
+      auth.type === 'basic'
+        ? { name: auth.passEnv, purpose: 'IMAP password', required: true }
+        : { name: auth.tokenEnv, purpose: 'IMAP access token', required: true },
+    );
+  } else if (config.jmap.auth.type === 'basic') {
     vars.push({ name: config.jmap.auth.userEnv, purpose: 'JMAP username', required: true });
     vars.push({ name: config.jmap.auth.passEnv, purpose: 'JMAP password', required: true });
   } else {

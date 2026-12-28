@@ -10,6 +10,8 @@
 //   briefing --now [--dry-run] build today's daily briefing now (or preview it)
 //   archive-rules              show what each auto-archive rule would archive
 //   check-config               validate config and report which env vars are set
+//   agent-api                  serve the agent HTTP API
+//   agent-mcp                  serve the agent MCP server over streamable HTTP
 //
 // The config file holds only names of environment variables; secret values are read
 // from the process environment and never printed.
@@ -38,6 +40,11 @@ import { runBriefing } from './worker/briefing.ts';
 import { hasArchiveCorrection, labelKeyword, priorityKeyword } from './worker/autopilot-util.ts';
 import type { SnoozeStatus, FollowUpStatus } from './store/store.ts';
 import type { WorkerContext } from './worker/context.ts';
+import { closeMailStore } from './backends/index.ts';
+import { createRuntimeFromConfig } from './agent/runtime.ts';
+import { resolveApiToken } from './api/auth.ts';
+import { startApiServer } from './api/server.ts';
+import { startMcpHttpServer } from './mcp/http.ts';
 
 export const USAGE = `unburdened - background AI mail labeler and inbox autopilot for JMAP mailboxes
 
@@ -55,6 +62,8 @@ Usage:
   unburdened briefing --now [--dry-run]       Build today's daily briefing now; --dry-run only prints it
   unburdened archive-rules                    Show what each auto-archive rule would archive
   unburdened check-config                     Validate the config file and check which env vars are set
+  unburdened agent-api                        Serve the agent HTTP API until Ctrl+C (JMAP only)
+  unburdened agent-mcp                        Serve the agent MCP server over HTTP until Ctrl+C (JMAP only)
 
 Global options:
   --config <path>   Config file (default: $UNBURDENED_CONFIG or ./unburdened.config.json)
@@ -115,6 +124,18 @@ function loadValidated(configPath: string, io: CliIO): AppConfig {
   return config;
 }
 
+function openContext(config: AppConfig, io: CliIO): WorkerContext {
+  return buildContext(config, io.env, { fetchImpl: io.fetchImpl, onWarn: (m) => io.stderr(`warning: ${m}\n`) });
+}
+
+async function closeContext(ctx: WorkerContext): Promise<void> {
+  try {
+    await closeMailStore(ctx.mail);
+  } finally {
+    ctx.store.close();
+  }
+}
+
 function openStore(config: AppConfig): Store {
   return new Store(config.worker.dbPath);
 }
@@ -126,10 +147,16 @@ function cmdCheckConfig(configPath: string, io: CliIO): number {
   let ok = true;
   for (const w of configWarnings(config)) io.stderr(`warning: ${w}\n`);
   io.stdout(`Config: ${config.configPath}\n`);
-  const auth = config.jmap.auth;
-  io.stdout(
-    `  JMAP: ${config.jmap.baseUrl} (${auth.type === 'basic' ? `basic auth, env ${auth.userEnv} + ${auth.passEnv}` : `bearer token, env ${auth.tokenEnv}`})\n`,
-  );
+  if (config.imap) {
+    const { host, port, security, auth, indexPath } = config.imap;
+    const how = auth.type === 'basic' ? `basic auth, env ${auth.userEnv} + ${auth.passEnv}` : `bearer token, env ${auth.userEnv} + ${auth.tokenEnv}`;
+    io.stdout(`  IMAP: ${host}${port === null ? '' : `:${port}`} (${security}, ${how}), index ${indexPath}\n`);
+  } else {
+    const auth = config.jmap.auth;
+    io.stdout(
+      `  JMAP: ${config.jmap.baseUrl} (${auth.type === 'basic' ? `basic auth, env ${auth.userEnv} + ${auth.passEnv}` : `bearer token, env ${auth.tokenEnv}`})\n`,
+    );
+  }
   if (config.ai.provider !== 'fake') {
     try {
       assertAllowedAiSettings(config.ai.baseUrl, config.ai.model, config.ai.allowedBaseUrls, config.ai.allowedModelPrefixes);
@@ -231,7 +258,7 @@ async function cmdSync(configPath: string, args: string[], io: CliIO): Promise<n
     return 2;
   }
   const config = loadValidated(configPath, io);
-  const ctx = buildContext(config, io.env, { fetchImpl: io.fetchImpl });
+  const ctx = openContext(config, io);
   try {
     if (flags.bool.has('once')) {
       const engine = new SyncEngine(ctx);
@@ -248,7 +275,8 @@ async function cmdSync(configPath: string, args: string[], io: CliIO): Promise<n
     const handle = startWorker(ctx, {
       onLog: (m) => io.stdout(`[${new Date().toISOString()}] ${m}\n`),
     });
-    io.stdout(`worker started against ${config.jmap.baseUrl} (Ctrl+C to stop)\n`);
+    const target = config.imap ? `imap://${config.imap.host}` : config.jmap.baseUrl;
+    io.stdout(`worker started against ${target} (Ctrl+C to stop)\n`);
     await new Promise<void>((resolveWait) => {
       if (stop.signal.aborted) resolveWait();
       else stop.signal.addEventListener('abort', () => resolveWait(), { once: true });
@@ -260,7 +288,7 @@ async function cmdSync(configPath: string, args: string[], io: CliIO): Promise<n
     if (io.stopSignal) io.stopSignal.removeEventListener('abort', onStop);
     return 0;
   } finally {
-    ctx.store.close();
+    await closeContext(ctx);
   }
 }
 
@@ -332,13 +360,13 @@ async function cmdBackfill(configPath: string, args: string[], io: CliIO): Promi
     limit = Number(limitRaw);
   }
   const config = loadValidated(configPath, io);
-  const ctx = buildContext(config, io.env, { fetchImpl: io.fetchImpl });
+  const ctx = openContext(config, io);
   try {
     const res = await runBackfill(ctx, { dryRun: flags.bool.has('dry-run'), since: flags.values.get('since') ?? null, limit });
     printBackfill(res, io);
     return res.status === 'failed' ? 1 : 0;
   } finally {
-    ctx.store.close();
+    await closeContext(ctx);
   }
 }
 
@@ -356,7 +384,7 @@ async function cmdUndo(configPath: string, args: string[], io: CliIO): Promise<n
     return 2;
   }
   const config = loadValidated(configPath, io);
-  const ctx: WorkerContext = buildContext(config, io.env, { fetchImpl: io.fetchImpl });
+  const ctx: WorkerContext = openContext(config, io);
   try {
     const res = await undoRun(ctx, Number(idRaw));
     io.stdout(`Undo run ${res.runId} of run ${res.undoOf} [${res.status}]\n`);
@@ -365,7 +393,7 @@ async function cmdUndo(configPath: string, args: string[], io: CliIO): Promise<n
     for (const f of res.failed) io.stdout(`  failed ${f.emailId} (change #${f.changeId}): ${f.error}\n`);
     return res.failed.length > 0 ? 1 : 0;
   } finally {
-    ctx.store.close();
+    await closeContext(ctx);
   }
 }
 
@@ -541,7 +569,7 @@ async function cmdBriefing(configPath: string, args: string[], io: CliIO): Promi
     return 2;
   }
   const config = loadValidated(configPath, io);
-  const ctx = buildContext(config, io.env, { fetchImpl: io.fetchImpl });
+  const ctx = openContext(config, io);
   try {
     const res = await runBriefing(ctx, { dryRun: flags.bool.has('dry-run') });
     if (res.status === 'skipped') {
@@ -563,7 +591,7 @@ async function cmdBriefing(configPath: string, args: string[], io: CliIO): Promi
     if (res.subject) io.stdout(`  subject: ${res.subject}\n`);
     return 0;
   } finally {
-    ctx.store.close();
+    await closeContext(ctx);
   }
 }
 
@@ -648,6 +676,58 @@ function cmdArchiveRules(configPath: string, args: string[], io: CliIO): number 
   }
 }
 
+// ---------- agent-api / agent-mcp ----------
+
+async function cmdAgentServer(kind: 'api' | 'mcp', configPath: string, args: string[], io: CliIO): Promise<number> {
+  const flags = parseFlags(args);
+  if (flags.error) {
+    io.stderr(`error: ${flags.error}\n`);
+    return 2;
+  }
+  if (flags.positionals.length > 0) {
+    io.stderr(`error: unexpected argument "${flags.positionals[0]}"\n`);
+    return 2;
+  }
+  const config = loadValidated(configPath, io);
+  if (config.imap) {
+    io.stderr('error: the agent servers need a JMAP backend; they do not support IMAP yet\n');
+    return 1;
+  }
+  const token = resolveApiToken(kind === 'api' ? config.api.tokenEnv : config.mcp.tokenEnv, io.env);
+  const runtime = createRuntimeFromConfig(config, { env: io.env, ...(io.fetchImpl ? { fetchImpl: io.fetchImpl } : {}) });
+  try {
+    const server =
+      kind === 'api'
+        ? await startApiServer({ runtime, token, host: config.api.host, port: config.api.port, maxBodyBytes: config.api.maxBodyBytes })
+        : await startMcpHttpServer({
+            runtime,
+            token,
+            host: config.mcp.host,
+            port: config.mcp.port,
+            path: config.mcp.path,
+            maxBodyBytes: config.mcp.maxBodyBytes,
+          });
+    let onStop = (): void => {};
+    const stopped = new Promise<void>((resolveWait) => {
+      onStop = () => resolveWait();
+    });
+    process.once('SIGINT', onStop);
+    process.once('SIGTERM', onStop);
+    io.stopSignal?.addEventListener('abort', onStop, { once: true });
+    if (io.stopSignal?.aborted) onStop();
+    io.stdout(`${server.url}\n`);
+    await stopped;
+    process.removeListener('SIGINT', onStop);
+    process.removeListener('SIGTERM', onStop);
+    io.stopSignal?.removeEventListener('abort', onStop);
+    await server.close();
+    return 0;
+  } finally {
+    runtime.close();
+    runtime.store.close();
+  }
+}
+
 // ---------- entry ----------
 
 export async function runCli(argv: string[], io: CliIO): Promise<number> {
@@ -697,6 +777,10 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
         return await cmdBriefing(configFullPath, cmdArgs, io);
       case 'archive-rules':
         return cmdArchiveRules(configFullPath, cmdArgs, io);
+      case 'agent-api':
+        return await cmdAgentServer('api', configFullPath, cmdArgs, io);
+      case 'agent-mcp':
+        return await cmdAgentServer('mcp', configFullPath, cmdArgs, io);
       default:
         io.stderr(`error: unknown command "${command}"\n\n`);
         io.stderr(USAGE + '\n');

@@ -10,6 +10,8 @@ import { createWorkerContext, type WorkerContext } from './context.ts';
 export interface BuildContextOptions {
   fetchImpl?: typeof fetch;
   log?: (line: string) => void;
+  /** Backend warnings, e.g. a refused removal on IMAP. */
+  onWarn?: (message: string) => void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -17,7 +19,10 @@ export interface BuildContextOptions {
 export function buildContext(config: AppConfig, env: EnvMap, opts: BuildContextOptions = {}): WorkerContext {
   // Validate AI settings and read secrets before opening any resources.
   const provider = createProvider(config.ai, env);
-  const mail = createMailStore(config, env, opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {});
+  const mail = createMailStore(config, env, {
+    ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+    ...(opts.onWarn ? { onWarn: opts.onWarn } : {}),
+  });
   const store = new Store(config.worker.dbPath);
   return createWorkerContext({
     config,

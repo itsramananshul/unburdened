@@ -12,8 +12,8 @@
 //
 // without touching any other file.
 
+import { ConfigError } from '../config-error.ts';
 import {
-  ConfigError,
   DEFAULT_FAKE_MODEL,
   normalizeBaseUrl,
   type AiConfig,
