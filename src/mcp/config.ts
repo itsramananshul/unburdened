@@ -1,6 +1,6 @@
 // MCP server configuration (the optional "mcp" section of the config file).
 //
-// Self-contained so the parent can wire it into src/config.ts:
+// src/config.ts calls it like this:
 //   const errors: string[] = [];
 //   const mcp = parseMcpConfig(raw.mcp, errors);
 //   ...

@@ -1,6 +1,6 @@
 // HTTP API configuration (the optional "api" section of the config file).
 //
-// Self-contained so the parent can wire it into src/config.ts:
+// src/config.ts calls it like this:
 //   const errors: string[] = [];
 //   const api = parseApiConfig(raw.api, errors);
 //   ...

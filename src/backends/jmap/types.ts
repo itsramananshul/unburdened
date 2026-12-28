@@ -1,4 +1,4 @@
-// JMAP (RFC 8620 / RFC 8621) types used by the client. Only the subset milestone 1 needs.
+// JMAP (RFC 8620 / RFC 8621) types used by the client. Only the subset this project uses.
 
 export const CORE_CAPABILITY = 'urn:ietf:params:jmap:core';
 export const MAIL_CAPABILITY = 'urn:ietf:params:jmap:mail';

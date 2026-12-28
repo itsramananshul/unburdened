@@ -4,7 +4,7 @@
 // classifier (provider, baseUrl, model, apiKeyEnv, allowedBaseUrls, allowedModelPrefixes,
 // timeoutMs, temperature, maxTokens, maxBodyChars). Everything else has safe defaults.
 //
-// This module is self-contained so the parent can wire it into src/config.ts with:
+// src/config.ts calls it like this:
 //
 //   const agent = parseAgentConfig(raw.agent, ai, { needsReplyLabel: briefing.needsReplyLabel });
 //   ...
@@ -270,7 +270,7 @@ export function parseAgentConfig(raw: unknown, ai: AiConfig, opts: ParseAgentCon
   ];
   for (const k of Object.keys(raw)) {
     if (!known.includes(k)) {
-      // Unknown keys are ignored (the parent's config parser reports warnings).
+      // Unknown keys are ignored (src/config.ts reports warnings).
     }
   }
 

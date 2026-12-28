@@ -335,7 +335,7 @@ CREATE TABLE IF NOT EXISTS mailboxes (
 
 const SCHEMA_VERSION = 2;
 
-// Milestone 2: inbox autopilot tables (priority, audit events, snoozes, follow-ups,
+// Schema version 2: inbox autopilot tables (priority, audit events, snoozes, follow-ups,
 // briefings, webhook deliveries) plus thread ids and removed-item tracking on changes.
 const SCHEMA_V2 = `
 ALTER TABLE emails ADD COLUMN thread_id TEXT;

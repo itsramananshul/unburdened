@@ -1,14 +1,9 @@
-# Unburdened agent layer — design note
+# Unburdened agent
 
-This document describes the agentic layer added on top of the existing Unburdened worker and
-JMAP backend: tools, the model loop, the approval policy, the send pipeline, storage, the HTTP
-API and the MCP server. It also lists the exact wiring the parent still has to do in
-`src/config.ts`, `src/cli.ts`, `src/backends/mail-store.ts` and `README.md`.
-
-Everything here is additive: no existing worker, classifier, store or JMAP file was changed.
-The only edits outside the new directories are `package.json` (adds `@modelcontextprotocol/sdk`
-pinned to `1.32.3`) and `src/backends/jmap/agent-ext.ts` (new file, the JMAP implementation of
-`AgentMailStore`, including one overlay of `getEmails` described below).
+How the agent works: tools, the model loop, the approval policy, the send pipeline, storage, the
+HTTP API and the MCP server. The JMAP side is `src/backends/jmap/agent-ext.ts`, the
+`AgentMailStore` implementation. The MCP server uses `@modelcontextprotocol/sdk` (pinned to
+`1.32.3`). For setup, see the README.
 
 ## 1. Module map
 
@@ -382,8 +377,7 @@ by `resolveApiToken` (minimum 16 characters, no whitespace) and compared in cons
   unauthorized -32001, method not found -32601), body size capped. Clients must send
   `Accept: application/json, text/event-stream`, as the MCP streamable-HTTP spec requires.
 
-Entry points read `mcp.*` from the loaded config (`config.mcp`); until the parent wires
-`parseMcpConfig` into `src/config.ts`, they fall back to the defaults above.
+Entry points read `mcp.*` from the loaded config (`config.mcp`).
 
 ## 14. JMAP implementation notes (`src/backends/jmap/agent-ext.ts`)
 
@@ -403,115 +397,7 @@ Entry points read `mcp.*` from the loaded config (`config.mcp`); until the paren
 - Folders: `Mailbox/set` update (`name`, `parentId`) / destroy; drafts and submissions always use
   the `drafts` role mailbox.
 
-## 15. Parent wiring (not done here — these files were off-limits)
-
-### `src/config.ts`
-
-1. Import the parsers and types:
-
-```ts
-import { parseAgentConfig, type AgentConfig } from './agent/config.ts';
-import { parseApiConfig, type ApiConfig } from './api/config.ts';
-import { parseMcpConfig, type McpConfig } from './mcp/config.ts';
-```
-
-2. Add fields to `AppConfig`:
-
-```ts
-agent: AgentConfig;
-api: ApiConfig;
-mcp: McpConfig;
-```
-
-3. Extend the known top-level key list in `parseConfig` with `'agent'`, `'api'`, `'mcp'` (so they
-   are not reported as unknown keys). After `ai`, `labels` and `briefing` have been parsed, and
-   before the final `if (errors.length > 0) throw`:
-
-```ts
-const api = parseApiConfig(raw.api, errors);
-const mcp = parseMcpConfig(raw.mcp, errors);
-let agent: AgentConfig;
-try {
-  agent = parseAgentConfig(raw.agent, ai, { needsReplyLabel: briefing.needsReplyLabel });
-} catch (err) {
-  if (err instanceof ConfigError) {
-    for (const e of err.errors) errors.push(e);
-    agent = parseAgentConfig(undefined, ai, { needsReplyLabel: briefing.needsReplyLabel }); // placeholder; errors are non-empty
-  } else {
-    throw err;
-  }
-}
-```
-
-Note: when `raw.agent` is omitted, `parseAgentConfig(undefined, …)` derives the agent config from
-`ai` (and validates it unless `ai.provider` is `"fake"`), so existing configs without an `agent`
-section keep working as long as the `ai` section is valid. `config.example.json` does not need a
-new required section.
-
-4. Include `agent, api, mcp` in the returned `AppConfig` object. `createRuntimeFromConfig` already
-   accepts a parsed `AgentConfig` in `config.agent` (`isParsedAgentConfig`).
-
-### `src/cli.ts`
-
-Add optional commands (the agent runtime and servers are independent of the worker loop). Example
-handlers:
-
-```ts
-// top imports
-import { createRuntimeFromConfig } from './agent/runtime.ts';
-import { resolveApiToken } from './api/auth.ts';
-import { startApiServer } from './api/server.ts';
-import { startMcpHttpServer } from './mcp/http.ts';
-```
-
-- `agent-api` (or `api`): load config with `loadValidated` (or `loadConfigFile` +
-  `configWarnings`), resolve the bearer token with
-  `resolveApiToken(config.api.tokenEnv, io.env)` (error names the env var only), build
-  `const runtime = createRuntimeFromConfig(config, { env: io.env, ...(io.fetchImpl ? { fetchImpl: io.fetchImpl } : {}) })`,
-  call `startApiServer({ runtime, token, host: config.api.host, port: config.api.port, maxBodyBytes: config.api.maxBodyBytes })`,
-  print `handle.url` (never the token), and on SIGINT/SIGTERM close the server then
-  `runtime.close()`. Return/await until stopped.
-- `agent-mcp`: same with `startMcpHttpServer({ runtime, token, host: config.mcp.host, port: config.mcp.port, path: config.mcp.path, maxBodyBytes: config.mcp.maxBodyBytes })`
-  and token from `config.mcp.tokenEnv`.
-- Document the stdio transport as `node src/mcp/stdio-main.ts --config <path>` (already runnable
-  without `cli.ts` changes) and the HTTP transport as `node src/mcp/http-main.ts --config <path>`.
-- `check-config`: optionally report that the `agent` section parsed (provider, model, approval
-  defaults) and that `api.tokenEnv` / `mcp.tokenEnv` are set, without printing values. Existing
-  command output should stay compatible with `test/cli.test.ts`; add new assertions rather than
-  changing existing lines if that test is strict.
-
-### `src/backends/mail-store.ts` and `src/backends/index.ts`
-
-No change is strictly required: `AgentMailStore extends MailStore`, and
-`createJmapAgentMailStore(config, env, opts)` in `src/backends/jmap/agent-ext.ts` returns a
-`JmapAgentMailStore` that implements both. Recommended, optional: re-export the factory from
-`src/backends/index.ts`:
-
-```ts
-export { createJmapAgentMailStore } from './jmap/agent-ext.ts';
-export type { AgentMailStore } from '../agent/mail-access.ts';
-```
-
-and add a comment in `mail-store.ts` pointing to `AgentMailStore` in `src/agent/mail-access.ts`.
-Do not add agent methods to `MailStore` itself; the IMAP backend can implement `AgentMailStore`
-later (or the runtime can be given a store that throws clear errors for unsupported features).
-
-### `README.md`
-
-Add rows to the Configuration table for `agent`, `api`, `mcp`; add the env vars
-(`agent.apiKeyEnv`, `api.tokenEnv`, `mcp.tokenEnv`; defaults `UNBURDENED_AGENT_TOKEN`); add the new
-commands (`agent-api`, `agent-mcp`) and the MCP stdio entry point; mention `docs-agent.md`; update
-"Not built yet" (drafts, MCP server and the agent HTTP API now exist; client UI still not built).
-The exact behaviour to document is sections 2–13 above.
-
-### Dependencies and tests
-
-`package.json` already pins `@modelcontextprotocol/sdk` to `1.32.3`; run `npm install` to fetch it
-(`package-lock.json` is not committed in this repo). The agent tests are
-`test/agent-*.test.ts`, `test/api*.test.ts`, `test/mcp*.test.ts` (run with
-`node --test --test-concurrency=1 test/agent*.test.ts test/api*.test.ts test/mcp*.test.ts`).
-
-## 16. Tests
+## 15. Tests
 
 All tests are offline: an in-process fake JMAP server (`test/helpers/agent-fake-jmap.ts`, with
 Identity, EmailSubmission incl. `sendAt`, Contacts and Calendars), a scripted fake model provider
@@ -538,8 +424,12 @@ and a fake clock. No real mail server, mailbox or AI endpoint is contacted.
   custom path), the SDK client listing and calling tools, pending results and approval through the
   API, stdio via a spawned `stdio-main.ts` child with its own config file, startup failures, MCP
   config validation.
+- `test/mcp-ask-owner.test.ts` — the owner's yes/no in the MCP client: allow runs the change; no,
+  dismiss or allow=false change nothing; a client without elicitation keeps the pending action.
+- `test/agent-undo.test.ts` — "undo that" through the `undo` tool, and the intent rules for moving
+  into a named folder and for tags.
 
-## 17. Uncertainties and limitations
+## 16. Limitations
 
 - JMAP Contacts (`urn:ietf:params:jmap:contacts`) and Calendars (`urn:ietf:params:jmap:calendars`)
   are implemented against the standard method names and shapes; only the fake JMAP server was
@@ -550,9 +440,9 @@ and a fake clock. No real mail server, mailbox or AI endpoint is contacted.
   `Email/get` in `agent-ext.ts` because the base `BASE_HEADERS` list does not include it. If a
   server rejects the requested header property name or returns nothing, only the mailto fallback
   remains (https-only footers are refused).
-- `EmailSubmission/set` relies on the server moving the submitted email to Sent and adding
-  `$submitted`; the fake JMAP does this, and a real server that does not would leave the sent copy
-  in Drafts (the agent does not move it explicitly).
+- `EmailSubmission/set` is sent with `onSuccessUpdateEmail`, which files the copy in the Sent
+  mailbox (role `sent`, or a mailbox named Sent / Sent Items / Sent Mail) and clears `$draft`.
+  Without a Sent mailbox the copy stays in Drafts, no longer marked as a draft.
 - `send_at` without `FUTURERELEASE` is held locally in SQLite (`agent_sends`); it only fires while
   an agent runtime is running (timer) or on the next `flushDueSends`/startup. It is not a substitute
   for server-side scheduling.
@@ -564,9 +454,8 @@ and a fake clock. No real mail server, mailbox or AI endpoint is contacted.
   the stated policy, not a bug.
 - `delete_folder` cannot be undone (mail must be moved out first if the folder is non-empty);
   `empty_trash` / `delete_permanently` are irreversible by nature and always require approval.
-- The MCP HTTP server is stateless (no sessions, no server-initiated requests). MCP pending
-  actions are approved through the HTTP API or runtime, not through an MCP tool.
-- `src/mcp/http-main.ts` reads `config.mcp` until `src/config.ts` is wired; with the current
-  untouched `config.ts` it falls back to the default host/port/path/tokenEnv.
+- The MCP HTTP server is stateless (no sessions, no server-initiated requests), so it cannot ask
+  the owner; its pending actions are approved through the HTTP API. Over stdio, clients with
+  elicitation ask the owner directly. There is no MCP tool that approves an action.
 - Approval, expiry and the undo-send window are checked against the runtime clock; on a real clock
   the window and TTL are wall-clock based.
