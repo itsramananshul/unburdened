@@ -4,12 +4,11 @@
 // and mailbox memberships that the run itself added. For an applied auto-archive change it
 // puts the email back in its previous mailbox (Inbox) and removes it from Archive. Everything
 // else on the email (existing labels, flags, other mailboxes) is untouched, and mailboxes
-// are never deleted. If any of the added items is no longer present (e.g. the user already
-// removed the label or moved the email out of the folder), the email is considered changed
-// by the user since the run and is skipped.
+// are never deleted. For labels the current keywords and memberships must match
+// the recorded post-run snapshot, even if the user only changed an unrelated flag.
 
 import type { RunStatus } from '../store/store.ts';
-import { labelsFromKeywords, mirrorFromMeta } from './apply.ts';
+import { labelsFromKeywords, mirrorFromMeta, sameStringSet } from './apply.ts';
 import type { WorkerContext } from './context.ts';
 
 export interface UndoSkip {
@@ -84,12 +83,16 @@ export async function undoRun(ctx: WorkerContext, targetRunId: number): Promise<
         ...removedKeywords.filter((k) => !curKw.has(k)),
         ...removedMailboxIds.filter((m) => !curMb.has(m)),
       ];
-      if (missing.length > 0) {
+      const edited = !isArchive && (
+        !sameStringSet(change.afterKeywords, meta.keywords) ||
+        !sameStringSet(change.afterMailboxIds, meta.mailboxIds)
+      );
+      if (missing.length > 0 || edited) {
         result.skipped.push({
           emailId: change.emailId,
           changeId: change.id,
           reason: 'changed-since',
-          detail: `no longer present: ${missing.join(', ')}`,
+          detail: missing.length ? `no longer present: ${missing.join(', ')}` : 'keywords or mailbox memberships changed',
         });
         continue;
       }

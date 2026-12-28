@@ -454,7 +454,7 @@ test('undo restores the exact previous state, keeps mailboxes, and records undo 
   await assert.rejects(() => undoRun(ctx, emptyRun), /no applied label changes/);
 });
 
-test('undo skips emails the user changed since the run, keeps unrelated edits, and never deletes mailboxes', async (t) => {
+test('undo skips emails the user changed since the run, including unrelated edits, and never deletes mailboxes', async (t) => {
   const env = await setupTestEnv({ fakeRules: RULES });
   t.after(() => env.dispose());
   const { server, ctx } = env;
@@ -466,11 +466,14 @@ test('undo skips emails the user changed since the run, keeps unrelated edits, a
   const e4 = server.addEmail({ from: 'recruiter@acme.test', subject: 'Interview', text: 'An interview.' });
   const e5 = server.addEmail({ from: 'talent@other.test', subject: 'Interview invite', text: 'An interview.' });
 
+  const e6 = server.addEmail({ from: 'team@example.test', subject: 'Digest', text: 'Newsletter' });
+  const e7 = server.addEmail({ from: 'team@example.test', subject: 'Invoice', text: 'Receipt' });
+
   const res = await runBackfill(ctx, { dryRun: false });
   assert.equal(res.status, 'done');
   const applied = ctx.store.listChangesByRun(res.runId);
   const appliedIds = applied.map((c) => c.emailId);
-  assert.deepEqual(sorted(appliedIds), sorted([e1, e2, e4, e5]));
+  assert.deepEqual(sorted(appliedIds), sorted([e1, e2, e4, e5, e6, e7]));
   assert.deepEqual(server.snapshot(e3).keywords, []);
 
   const mbInterviews = server.findMailboxByPath(['AI', 'Career', 'Interviews'])!.id;
@@ -488,6 +491,12 @@ test('undo skips emails the user changed since the run, keeps unrelated edits, a
   server.setKeywords(e5, ['$label:career/interviews', '$starred']);
   server.setMailboxes(e5, [server.inboxId, important, mbInterviews]);
 
+  // Either kind of edit by itself must also prevent undo.
+  server.setKeywords(e6, [...server.snapshot(e6).keywords, '$seen']);
+  server.setMailboxes(e7, [...server.snapshot(e7).mailboxIds, important]);
+  const e6AfterUser = server.snapshot(e6);
+  const e7AfterUser = server.snapshot(e7);
+  server.resetMutatingCalls();
   const e1AfterUser = server.snapshot(e1);
   const e2AfterUser = server.snapshot(e2);
   const e5AfterUser = server.snapshot(e5);
@@ -499,9 +508,9 @@ test('undo skips emails the user changed since the run, keeps unrelated edits, a
 
   const undo = await undoRun(ctx, res.runId);
   assert.equal(undo.status, 'done');
-  assert.equal(undo.restored, 1);
+  assert.equal(undo.restored, 0);
   assert.equal(undo.failed.length, 0);
-  assert.equal(undo.skipped.length, 3);
+  assert.equal(undo.skipped.length, 6);
   const skip1 = undo.skipped.find((s) => s.emailId === e1)!;
   assert.equal(skip1.reason, 'changed-since');
   assert.match(skip1.detail ?? '', /\$label:career\/interviews/);
@@ -515,25 +524,22 @@ test('undo skips emails the user changed since the run, keeps unrelated edits, a
   assert.deepEqual(server.snapshot(e1), e1AfterUser);
   assert.deepEqual(server.snapshot(e2), e2AfterUser);
   assert.deepEqual(server.snapshot(e3), e3Before);
-  // e5: only our additions were removed; the user's keyword and folder stayed.
-  assert.deepEqual(server.snapshot(e5), {
-    keywords: ['$starred'],
-    mailboxIds: sorted([server.inboxId, important]),
-    subject: e5AfterUser.subject,
-  });
+  assert.deepEqual(server.snapshot(e5), e5AfterUser);
+  assert.deepEqual(server.snapshot(e6), e6AfterUser);
+  assert.deepEqual(server.snapshot(e7), e7AfterUser);
+  assert.equal(server.mutatingCalls, 0);
   // No mailbox was deleted.
   for (const mb of [mbInterviews, mbNeeds, mbCi, important]) assert.ok(server.mailboxes.has(mb), `mailbox ${mb} still exists`);
 
-  // Audit statuses: e5 undone, skipped ones still applied, no suppressions for skipped emails.
-  assert.equal(ctx.store.getChange(e5LabelChange.id)!.status, 'undone');
+  // Audit statuses: skipped changes remain applied, no suppressions for skipped emails.
+  assert.equal(ctx.store.getChange(e5LabelChange.id)!.status, 'applied');
   assert.equal(ctx.store.getChange(e4LabelChange.id)!.status, 'applied');
   assert.equal(ctx.store.getChange(e1LabelChange.id)!.status, 'applied');
   assert.equal(ctx.store.getChange(e2LabelChange.id)!.status, 'applied');
-  assert.deepEqual(ctx.store.getSuppressions(e5), ['career/interviews']);
+  assert.deepEqual(ctx.store.getSuppressions(e5), []);
   assert.deepEqual(ctx.store.getSuppressions(e1), []);
   assert.deepEqual(ctx.store.getSuppressions(e2), []);
-  // Mirror for e5 reflects the restored state.
-  assert.deepEqual(sorted(ctx.store.getMirror(e5)!.keywords), ['$starred']);
+  assert.deepEqual(ctx.store.listChangesByRun(undo.runId), []);
 });
 
 test('first sync records manual edits made after backfill exactly once', async (t) => {
