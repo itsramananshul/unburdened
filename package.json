@@ -16,5 +16,8 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/itsramananshul/unburdened.git"
+  },
+  "dependencies": {
+    "imapflow": "2.15.2"
   }
 }
