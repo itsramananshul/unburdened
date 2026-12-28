@@ -13,9 +13,10 @@ import { dirname, join } from 'node:path';
 import { classifyEmail } from '../classify/classifier.ts';
 import { emailContentHash, formatAddress, metaFromEmail } from '../mail/email.ts';
 import type { RunStatus } from '../store/store.ts';
-import { mirrorFromMeta, recoverPendingChanges } from './apply.ts';
+import { mirrorFromMeta, planLabelChanges, recoverPendingChanges } from './apply.ts';
 import { chunked, ruleHeaderNames, type WorkerContext } from './context.ts';
 import { previewSuppressions, recordCorrections } from './corrections.ts';
+import { resolveMailboxPath } from './mailboxes.ts';
 import { drainJobs, emptyDrain, mergeDrain, type DrainSummary } from './drain.ts';
 
 export interface BackfillOptions {
@@ -178,6 +179,8 @@ export async function runBackfill(ctx: WorkerContext, options: BackfillOptions):
     const headers = ruleHeaderNames(config);
 
     if (dryRun) {
+      // Use a read-only snapshot so a preview never updates the mailbox cache.
+      const folders = config.apply.mirrorMailboxes ? (await mail.listMailboxes()).mailboxes : [];
       const report: DryRunReport = {
         runId,
         dryRun: true,
@@ -211,7 +214,8 @@ export async function runBackfill(ctx: WorkerContext, options: BackfillOptions):
             report.pendingJobs++;
             continue;
           }
-          const suppressed = previewSuppressions(ctx, metaFromEmail(email));
+          const meta = metaFromEmail(email);
+          const suppressed = previewSuppressions(ctx, meta);
           const corrections = store.recentCorrections(config.corrections.fewShotLimit);
           const decision = await classifyEmail(email, { config, provider, corrections, suppressedLabels: suppressed });
           if (decision.model.called) {
@@ -234,12 +238,8 @@ export async function runBackfill(ctx: WorkerContext, options: BackfillOptions):
             report.errorList.push({ emailId: email.id, error: decision.error });
             continue;
           }
-          const curKw = new Set(email.keywords);
-          const suppressedSet = new Set(suppressed);
-          const toAdd = decision.accepted.filter((a) => {
-            const def = config.labelIndex.defs.get(a.label);
-            return !!def && !curKw.has(def.keyword) && !suppressedSet.has(a.label);
-          });
+          const changes = await planLabelChanges(config, meta, decision, suppressed, async path => resolveMailboxPath(folders, path));
+          const toAdd = changes.map(c => c.accepted);
           if (toAdd.length === 0) {
             if (decision.accepted.length > 0) report.alreadyLabeled++;
             else report.noLabels++;
@@ -254,10 +254,8 @@ export async function runBackfill(ctx: WorkerContext, options: BackfillOptions):
             ...(a.ruleId ? { ruleId: a.ruleId } : {}),
             ...(a.reason ? { reason: a.reason } : {}),
           }));
-          const addKeywords = toAdd.map((a) => config.labelIndex.defs.get(a.label)!.keyword);
-          const addMailboxPaths = config.apply.mirrorMailboxes
-            ? [...new Set(toAdd.map((a) => config.labelIndex.defs.get(a.label)!.mailboxPath.join('/')))]
-            : [];
+          const addKeywords = changes.filter(c => c.addKeyword).map(c => c.def.keyword);
+          const addMailboxPaths = [...new Set(changes.filter(c => c.addMailbox).map(c => c.def.mailboxPath.join('/')))];
           const subject = truncate(email.subject, 120);
           report.plannedChanges.push({ emailId: email.id, subject, from, addLabels, addKeywords, addMailboxPaths });
           for (const a of toAdd) {

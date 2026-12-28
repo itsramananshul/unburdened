@@ -53,8 +53,9 @@ test('backfill --dry-run classifies, stores model output and writes a report wit
   const receipt = server.addEmail({ from: 'billing@shop.test', subject: 'Your receipt', text: 'Receipt for order 1.' });
   const noLabels = server.addEmail({ from: 'friend@personal.test', subject: 'Hi', text: 'Just saying hi.' });
   const promo = server.addEmail({ from: 'deals@spam.test', subject: 'Big sale', text: 'A spammy promotion.' });
-  // Already carries the keyword the classifier would suggest.
-  const already = server.addEmail({ from: 'digest@news.test', subject: 'Old digest', text: 'Your newsletter archive.', keywords: ['$label:newsletters'] });
+  // Already carries both the keyword and the matching mailbox membership.
+  const folder = server.addMailbox('Newsletters', server.addMailbox('AI', null));
+  const already = server.addEmail({ from: 'digest@news.test', subject: 'Old digest', text: 'Your newsletter archive.', mailboxIds: [server.inboxId, folder], keywords: ['$label:newsletters'] });
   const all = [...interviews, ...newsletters, ci, receipt, noLabels, promo, already];
   const before = new Map(all.map((id) => [id, server.snapshot(id)]));
   server.resetMutatingCalls();
@@ -120,7 +121,7 @@ test('backfill --dry-run classifies, stores model output and writes a report wit
   // Nothing changed on the server and no jobs / audit rows / decisions / mirror were created.
   assert.equal(server.mutatingCalls, 0);
   for (const [id, snap] of before) assert.deepEqual(server.snapshot(id), snap);
-  assert.equal(server.mailboxes.size, 3);
+  assert.equal(server.mailboxes.size, 5);
   assert.equal(ctx.store.listJobs().length, 0);
   assert.equal(ctx.store.listPendingChanges().length, 0);
   assert.equal(ctx.store.listChangesByRun(res.runId).length, 0);
@@ -570,4 +571,32 @@ test('repeat backfill respects unsynced corrections even when content changes', 
   assert.equal(server.mutatingCalls, 0);
   assert.equal((await engine.runCycle()).corrections, 0);
   assert.equal(ctx.store.correctionsForEmail(id).length, 1);
+});
+
+test('dry run and real backfill agree on missing keywords and folder memberships', async (t) => {
+  const env = await setupTestEnv({ fakeRules: RULES });
+  t.after(() => env.dispose());
+  const { server, ctx } = env;
+  const root = server.addMailbox('AI', null);
+  const folder = server.addMailbox('Newsletters', root);
+  const mail = { from: 'team@example.test', subject: 'Digest', text: 'Newsletter' };
+  const keyword = '$label:newsletters';
+  const hasTag = server.addEmail({ ...mail, keywords: [keyword] });
+  const hasFolder = server.addEmail({ ...mail, mailboxIds: [server.inboxId, folder] });
+  server.resetMutatingCalls();
+  const dry = await runBackfill(ctx, { dryRun: true });
+  const plan = new Map(dry.report!.plannedChanges.map(p => [p.emailId, p]));
+  assert.equal(server.mutatingCalls, 0);
+  assert.deepEqual(ctx.store.listMailboxes(), []);
+  assert.deepEqual(plan.get(hasTag)?.addKeywords, []);
+  assert.deepEqual(plan.get(hasTag)?.addMailboxPaths, ['AI/Newsletters']);
+  assert.deepEqual(plan.get(hasFolder)?.addKeywords, [keyword]);
+  assert.deepEqual(plan.get(hasFolder)?.addMailboxPaths, []);
+  const real = await runBackfill(ctx, { dryRun: false });
+  assert.equal(real.summary.changesApplied, 2);
+  assert.deepEqual(real.summary.labelCounts, dry.report!.labelCounts);
+  for (const row of ctx.store.listChangesByRun(real.runId)) {
+    assert.deepEqual(row.addedKeywords, plan.get(row.emailId)?.addKeywords);
+    assert.deepEqual(row.addedMailboxIds, row.emailId === hasTag ? [folder] : []);
+  }
 });

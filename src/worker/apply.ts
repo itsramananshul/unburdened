@@ -92,6 +92,35 @@ function emptyResult(status: ApplyStatus, observed: ApplyResult['observed']): Ap
   return { status, changed: false, changeId: null, addedLabels: [], addedKeywords: [], addedMailboxIds: [], mailboxPaths: [], observed };
 }
 
+export async function planLabelChanges(
+  config: AppConfig,
+  meta: EmailMeta,
+  decision: ClassificationDecision,
+  suppressedLabels: string[],
+  findPath: (path: string[]) => Promise<string | null>,
+) {
+  const curKw = new Set(meta.keywords);
+  const curMb = new Set(meta.mailboxIds);
+  const suppressed = new Set(suppressedLabels);
+  // A label may be missing its keyword, its mailbox membership (e.g. keyed earlier without
+  // mirroring), or both. Each missing piece is added; labels with nothing missing are skipped.
+  const toAdd: { def: LabelDef; accepted: AcceptedLabel; addKeyword: boolean; addMailbox: boolean }[] = [];
+  for (const accepted of decision.accepted) {
+    const def = config.labelIndex.defs.get(accepted.label);
+    if (!def) continue;
+    if (suppressed.has(def.id)) continue;
+    const addKeyword = !curKw.has(def.keyword);
+    let addMailbox = false;
+    if (config.apply.mirrorMailboxes) {
+      const existingId = await findPath(def.mailboxPath);
+      addMailbox = existingId === null || !curMb.has(existingId);
+    }
+    if (!addKeyword && !addMailbox) continue;
+    toAdd.push({ def, accepted, addKeyword, addMailbox });
+  }
+  return toAdd;
+}
+
 export async function applyDecision(ctx: WorkerContext, input: ApplyInput): Promise<ApplyResult> {
   const { mail, store, config } = ctx;
   const meta = (await mail.getEmailMeta([input.emailId])).get(input.emailId);
@@ -103,25 +132,7 @@ export async function applyDecision(ctx: WorkerContext, input: ApplyInput): Prom
 
   // A user may have edited the labels while the model was running.
   recordCorrections(ctx, input.runId, meta, store.getMirror(input.emailId));
-  const curKw = new Set(meta.keywords);
-  const curMb = new Set(meta.mailboxIds);
-  const suppressed = new Set(store.getSuppressions(input.emailId));
-  // A label may be missing its keyword, its mailbox membership (e.g. keyed earlier without
-  // mirroring), or both. Each missing piece is added; labels with nothing missing are skipped.
-  const toAdd: { def: LabelDef; accepted: AcceptedLabel; addKeyword: boolean; addMailbox: boolean }[] = [];
-  for (const accepted of input.decision.accepted) {
-    const def = config.labelIndex.defs.get(accepted.label);
-    if (!def) continue;
-    if (suppressed.has(def.id)) continue;
-    const addKeyword = !curKw.has(def.keyword);
-    let addMailbox = false;
-    if (config.apply.mirrorMailboxes) {
-      const existingId = await ctx.mailboxes.findPath(def.mailboxPath);
-      addMailbox = existingId === null || !curMb.has(existingId);
-    }
-    if (!addKeyword && !addMailbox) continue;
-    toAdd.push({ def, accepted, addKeyword, addMailbox });
-  }
+  const toAdd = await planLabelChanges(config, meta, input.decision, store.getSuppressions(input.emailId), path => ctx.mailboxes.findPath(path));
   if (toAdd.length === 0) {
     mirrorFromMeta(store, meta, input.contentHash, ctx.now());
     return emptyResult(input.decision.accepted.length > 0 ? 'already-labeled' : 'no-labels', {
@@ -143,7 +154,7 @@ export async function applyDecision(ctx: WorkerContext, input: ApplyInput): Prom
     if (t.addMailbox) {
       const mailboxId = await ctx.mailboxes.ensurePath(t.def.mailboxPath);
       mailboxPaths.push(t.def.mailboxPath.join('/'));
-      if (!curMb.has(mailboxId) && !addedMailboxIds.includes(mailboxId)) {
+      if (!meta.mailboxIds.includes(mailboxId) && !addedMailboxIds.includes(mailboxId)) {
         addedMailboxIds.push(mailboxId);
         contributed = true;
       }

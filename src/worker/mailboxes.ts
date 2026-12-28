@@ -16,6 +16,21 @@ function toRow(m: Mailbox): MailboxRow {
   };
 }
 
+function findChild(mailboxes: Mailbox[], parentId: string | null, name: string): Mailbox | undefined {
+  const lower = name.toLowerCase();
+  return mailboxes.find(m => (m.parentId ?? null) === parentId && m.name.toLowerCase() === lower);
+}
+
+export function resolveMailboxPath(mailboxes: Mailbox[], path: string[]): string | null {
+  let parentId: string | null = null;
+  for (const segment of path) {
+    const found = findChild(mailboxes, parentId, segment);
+    if (!found) return null;
+    parentId = found.id;
+  }
+  return parentId;
+}
+
 export class MailboxManager {
   private readonly mail: MailStore;
   private readonly store: Store;
@@ -53,22 +68,9 @@ export class MailboxManager {
     return this.cache ?? [];
   }
 
-  private findChild(parentId: string | null, name: string): Mailbox | undefined {
-    const lower = name.toLowerCase();
-    return (this.cache ?? []).find((m) => (m.parentId ?? null) === parentId && String(m.name).toLowerCase() === lower);
-  }
-
-  /** Resolve an existing mailbox path without creating anything, or null if any segment is missing. */
+  /** Resolve an existing path without creating anything. */
   async findPath(path: string[]): Promise<string | null> {
-    if (path.length === 0) return null;
-    await this.ensureLoaded();
-    let parentId: string | null = null;
-    for (const segment of path) {
-      const found = this.findChild(parentId, segment);
-      if (!found) return null;
-      parentId = found.id;
-    }
-    return parentId;
+    return resolveMailboxPath(await this.ensureLoaded(), path);
   }
 
   /**
@@ -80,7 +82,7 @@ export class MailboxManager {
     await this.ensureLoaded();
     let parentId: string | null = null;
     for (const segment of path) {
-      let found: Mailbox | undefined = this.findChild(parentId, segment);
+      let found: Mailbox | undefined = findChild(this.cache ?? [], parentId, segment);
       if (!found) {
         try {
           const created = await this.mail.createMailbox({ name: segment, parentId });
@@ -95,7 +97,7 @@ export class MailboxManager {
           } catch {
             /* keep the original error */
           }
-          found = this.findChild(parentId, segment);
+          found = findChild(this.cache ?? [], parentId, segment);
           if (!found) throw err;
         }
       }
