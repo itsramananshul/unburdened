@@ -245,6 +245,18 @@ Bulwark displays a JMAP keyword `$label:<id>` as a tag. `create_tag` / `add_tag`
   the keyword only. `list_tags` shows `{id, tag, keyword, emails, registered}`.
 - `add_label`/`remove_label` use the configured `labels.keywordPrefix` (default `$label:`) and
   label ids; `search_emails` accepts both `label` (configured label id) and `tag` (`$label:<id>`).
+- **Bulwark's tag list.** For a personal mailbox, Bulwark lists only the tags saved in its own
+  settings (`emailKeywords`), not every keyword it finds on mail. With a `bulwark` config section
+  (`{ "url": "https://webmail.example.com" }`, optional `serverUrl`, default `jmap.baseUrl`) and
+  Bulwark's settings sync on (`SETTINGS_SYNC_ENABLED=true` on the Bulwark server), `add_tag`,
+  `add_label`, `create_tag` and `bulk_apply` (add_tag / add_label) also add each new `$label:` tag
+  (and its parents) to that list (`src/integrations/bulwark.ts`). It signs in to Bulwark with the
+  JMAP basic login, reads the settings, appends `{id, label, color: "gray"}` and saves, stamping
+  only `emailKeywords` so Bulwark's per-setting merge keeps it over an older browser copy. It never
+  removes, renames or recolours a tag, changes no other setting, and writes nothing while Bulwark
+  has no saved settings for the account. The tool result carries `bulwark: {status: "added" |
+  "already_there" | "skipped", ...}`; a skip never fails the tool. Undo removes the keyword from
+  the mail but leaves the tag in Bulwark's list.
 
 ## 7. Audit and undo
 

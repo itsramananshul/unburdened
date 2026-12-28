@@ -1,6 +1,7 @@
 // Shared tool types. Tools are pure functions over AgentToolContext so the loop, the
 // HTTP API and the MCP server execute exactly the same code.
 
+import type { BulwarkTagSync } from '../../integrations/bulwark.ts';
 import type { AppConfig } from '../../config.ts';
 import type { AgentConfig } from '../config.ts';
 import type { AgentStore, SendPayload, SendRow } from '../store.ts';
@@ -39,6 +40,8 @@ export interface AgentToolContext {
   allowPrivateUnsubscribeHosts: boolean;
   /** Reverse an audited change (same as POST /v1/audit/:id/undo). */
   undo: (auditId: number) => Promise<{ auditId: number; tool: string; status: 'undone'; details: Record<string, unknown> }>;
+  /** Keeps new "$label:" tags in the Bulwark tag list, when the config has a bulwark section. */
+  bulwark: BulwarkTagSync | null;
 }
 
 export interface AgentToolOutcome {

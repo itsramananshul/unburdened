@@ -245,6 +245,15 @@ export interface WebhookConfig {
   timeoutMs: number;
 }
 
+/** Optional: keep the agent's tags in the Bulwark webmail tag list (needs Bulwark settings sync). */
+export interface BulwarkConfig {
+  enabled: boolean;
+  /** Bulwark's own address, e.g. https://webmail.example.com */
+  url: string;
+  /** The JMAP server address as Bulwark knows it; defaults to jmap.baseUrl. */
+  serverUrl: string;
+}
+
 export interface AppConfig {
   configPath: string;
   /** Holds defaults only when the imap section is used instead. */
@@ -272,6 +281,7 @@ export interface AppConfig {
   followUps: FollowUpsConfig;
   briefing: BriefingConfig;
   webhook: WebhookConfig;
+  bulwark: BulwarkConfig;
   agent: AgentConfig;
   api: ApiConfig;
   mcp: McpConfig;
@@ -536,6 +546,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     'followUps',
     'briefing',
     'webhook',
+    'bulwark',
     'imap',
     'agent',
     'api',
@@ -1508,6 +1519,38 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     }
   }
 
+  // ---- bulwark ----
+  const bulwark: BulwarkConfig = { enabled: false, url: '', serverUrl: '' };
+  if (raw.bulwark !== undefined) {
+    if (!isObj(raw.bulwark)) {
+      errors.push('bulwark must be an object');
+    } else {
+      const b = raw.bulwark;
+      for (const k of Object.keys(b)) {
+        if (!['enabled', 'url', 'serverUrl'].includes(k)) warnings.push(`unknown key bulwark.${k} ignored`);
+      }
+      bulwark.enabled = optBool(errors, 'bulwark.enabled', b.enabled, true);
+      const checkUrl = (where: string, v: unknown): string => {
+        const u = expectString(errors, where, v);
+        if (u === undefined) return '';
+        try {
+          const parsed = new URL(u);
+          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') errors.push(`${where} must use https or http`);
+          else if (parsed.username || parsed.password) errors.push(`${where} must not contain credentials`);
+          else return u.replace(/\/+$/, '');
+        } catch {
+          errors.push(`${where} must be a valid URL`);
+        }
+        return '';
+      };
+      if (bulwark.enabled) {
+        bulwark.url = checkUrl('bulwark.url', b.url);
+        bulwark.serverUrl = b.serverUrl === undefined ? (jmap?.baseUrl ?? '').replace(/\/+$/, '') : checkUrl('bulwark.serverUrl', b.serverUrl);
+        if (!jmap || jmap.auth.type !== 'basic') errors.push('bulwark needs jmap basic auth: the same login signs in to Bulwark');
+      }
+    }
+  }
+
   // ---- agent / api / mcp ----
   const api = parseApiConfig(raw.api, errors);
   const mcp = parseMcpConfig(raw.mcp, errors);
@@ -1540,6 +1583,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     followUps,
     briefing,
     webhook,
+    bulwark,
     agent,
     api,
     mcp,

@@ -437,6 +437,18 @@ function unique(list: string[]): string[] {
 }
 
 /** Transition helper: mutate one email, then record the before/after audit entry. */
+/**
+ * Put any "$label:<id>" tags among `keywords` into the Bulwark tag list, when that is
+ * configured. Returns what happened, for the tool result, or undefined when it is off or
+ * there were no tags. Never throws.
+ */
+export async function syncBulwarkTags(ctx: AgentToolContext, keywords: string[] | undefined): Promise<unknown> {
+  if (!ctx.bulwark || !keywords) return undefined;
+  const ids = keywords.filter((k) => k.startsWith(TAG_KEYWORD_PREFIX)).map((k) => k.slice(TAG_KEYWORD_PREFIX.length));
+  if (ids.length === 0) return undefined;
+  return ctx.bulwark.ensureTags(ids);
+}
+
 export async function mutateEmail(
   ctx: AgentToolContext,
   opts: {
@@ -459,6 +471,7 @@ export async function mutateEmail(
     undoable: true,
     createdAt: ctx.now(),
   });
+  const bulwark = await syncBulwarkTags(ctx, opts.keywords?.add);
   return {
     data: {
       status: res.changed ? 'done' : 'unchanged',
@@ -468,6 +481,7 @@ export async function mutateEmail(
       mailbox_ids: res.after.mailboxIds,
       audit_id: auditId,
       ...(opts.extra ?? {}),
+      ...(bulwark !== undefined ? { bulwark } : {}),
     },
     emailIds: [opts.emailId],
     auditId,

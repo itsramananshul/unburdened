@@ -2,7 +2,7 @@
 // a-z0-9 and '-' with '/' for nesting (e.g. "$label:work/clients").
 
 import { ToolError } from '../errors.ts';
-import { auditNonEmail, mutateEmail, tagFromInput } from './common.ts';
+import { auditNonEmail, mutateEmail, syncBulwarkTags, tagFromInput } from './common.ts';
 import type { AgentTool } from './types.ts';
 
 const EMAIL_ID_SCHEMA = { type: 'string', minLength: 1, maxLength: 256 } as const;
@@ -76,8 +76,9 @@ export const createTagTool: AgentTool = {
       newState: { tag: id, keyword },
       undoable: true,
     });
+    const bulwark = await syncBulwarkTags(ctx, [keyword]);
     return {
-      data: { status: created ? 'created' : 'already_exists', tag: id, keyword, audit_id: auditId },
+      data: { status: created ? 'created' : 'already_exists', tag: id, keyword, audit_id: auditId, ...(bulwark !== undefined ? { bulwark } : {}) },
       auditId,
     };
   },

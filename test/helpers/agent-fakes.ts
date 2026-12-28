@@ -3,6 +3,7 @@
 // and an AgentRuntime with a controllable clock and no timers. Nothing here touches a real mail
 // server, mailbox or AI endpoint.
 
+import type { BulwarkTagSync } from '../../src/integrations/bulwark.ts';
 import { join } from 'node:path';
 import { parseConfig, type AppConfig, type EnvMap } from '../../src/config.ts';
 import { parseAgentConfig, type AgentConfig } from '../../src/agent/config.ts';
@@ -97,6 +98,8 @@ export interface SetupAgentOptions {
   fetchImpl?: typeof fetch;
   timers?: boolean;
   allowPrivateUnsubscribeHosts?: boolean;
+  /** Bulwark tag sync for the runtime (default: off). */
+  bulwark?: BulwarkTagSync | null;
   /** Reuse an existing temp directory (it will not be removed on dispose). */
   dir?: string;
 }
@@ -151,6 +154,7 @@ export async function setupAgentEnv(opts: SetupAgentOptions = {}): Promise<Agent
       ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
       allowPrivateUnsubscribeHosts: opts.allowPrivateUnsubscribeHosts ?? true,
       timers: opts.timers ?? false,
+      bulwark: opts.bulwark ?? null,
     });
     const childEnv: Record<string, string> = {
       [TEST_JMAP_USER_ENV]: server.username,

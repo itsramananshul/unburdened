@@ -135,8 +135,9 @@ email you made for testing. Every change is in the audit log and can be undone (
 - Mail only goes to addresses you typed, contacts you named, or the people in the thread you reply
   to. Sends wait in an undo window (`agent.undoSendSeconds`, default 10) before they go out.
 - Permanent delete and empty trash always ask first, even when you asked for them.
-- Tags are keywords `$label:<id>`, which Bulwark and other clients show as tags. Folders are
-  ordinary mailboxes. Sent mail is filed in your Sent folder.
+- Tags are keywords `$label:<id>`. Bulwark only lists tags saved in its settings, so add a
+  `bulwark` section (see Configuration) to have new tags added there too. Folders are ordinary
+  mailboxes. Sent mail is filed in your Sent folder.
 
 ## What works today
 
@@ -307,6 +308,7 @@ Top-level sections:
 | `snooze` | `enabled`, `parent` (default `"Snoozed"`), `options`: `{ "id", "name", "kind": "today" \| "tomorrow" \| "this-weekend" \| "next-week" \| "next-month", "time": "HH:MM", "afterMinutes" }`. Without `options` the five default folders are used: Later Today (17:00, +60 min if past), Tomorrow (08:00), This Weekend (09:00), Next Week (08:00), Next Month (08:00). |
 | `followUps` | `enabled`, `businessDays` (default 3), `minConfidence` (default `labels.defaultMinConfidence`), `rules`: `{ "id", "asks": true \| false, "match": { ... }, "reason" }`. Rules may match `body`. |
 | `briefing` | `enabled`, `time` (default `"08:00"` local), `from` and `to` email addresses (required when enabled), `needsReplyLabel` (default `"needs-reply"`), `deadlineLabel` (default `"deadline"`), `maxItems` (default 10). |
+| `bulwark` | Optional. Keeps the agent's tags in the Bulwark webmail tag list: `url` (Bulwark's address), optional `serverUrl` (the JMAP address as Bulwark knows it, default `jmap.baseUrl`), `enabled` (default true when present). Needs `jmap` basic auth (the same login signs in to Bulwark) and Bulwark's settings sync (`SETTINGS_SYNC_ENABLED=true`). Only adds tags. See [docs-agent.md](docs-agent.md). |
 | `webhook` | `enabled` (default false), `url` (http/https, no credentials in the URL), `secretEnv` (default `"UNBURDENED_WEBHOOK_SECRET"`), `timeoutMs` (default 5000). |
 | `imap` | Use an IMAP server instead of JMAP (give `imap` or `jmap`, not both). `host`, optional `port`, `security` (`"tls"` default, `"starttls"`, or `"none"` for loopback hosts only), `auth` (`{ "type": "basic", "userEnv": "...", "passEnv": "..." }` or `{ "type": "bearer", "userEnv": "...", "tokenEnv": "..." }`), `indexPath` (default `unburdened-imap.db`), `pollIntervalMs` (60000). The agent API and MCP server need JMAP. See [docs-imap.md](docs-imap.md). |
 | `agent` | The tool-using agent. Model settings (`provider`, `baseUrl`, `model`, `apiKeyEnv`, allow-lists and so on) fall back to `ai`; also `autoApprove` (default `["read-only"]`), `requireApprovalFor`, `undoSendSeconds` (10) and limits. See [docs-agent.md](docs-agent.md). |

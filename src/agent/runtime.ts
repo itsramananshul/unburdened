@@ -8,6 +8,7 @@
 //    and can be cancelled before it is submitted to the mail server
 //  - audit undo for reversible actions
 
+import { createBulwarkTagSync, type BulwarkTagSync } from '../integrations/bulwark.ts';
 import { randomUUID } from 'node:crypto';
 import type { AppConfig, EnvMap } from '../config.ts';
 import {
@@ -107,6 +108,8 @@ export interface AgentRuntimeOptions {
   allowPrivateUnsubscribeHosts?: boolean;
   /** Set false in tests to drive the undo-send window with flushDueSends() instead of timers. */
   timers?: boolean;
+  /** Keeps new tags in the Bulwark tag list (null or absent: off). */
+  bulwark?: BulwarkTagSync | null;
 }
 
 function iso(ms: number | null | undefined): string | null {
@@ -165,6 +168,7 @@ export class AgentRuntime {
   readonly now: () => number;
   readonly fetchImpl: typeof fetch;
   readonly allowPrivateUnsubscribeHosts: boolean;
+  readonly bulwark: BulwarkTagSync | null;
   private readonly timersEnabled: boolean;
   private readonly sendTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private flushing: Promise<void> | null = null;
@@ -180,6 +184,7 @@ export class AgentRuntime {
     this.now = opts.now ?? (() => Date.now());
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.allowPrivateUnsubscribeHosts = opts.allowPrivateUnsubscribeHosts ?? false;
+    this.bulwark = opts.bulwark ?? null;
     this.timersEnabled = opts.timers ?? true;
     this.sendService = {
       enqueue: (input) => this.enqueueSend(input),
@@ -204,6 +209,7 @@ export class AgentRuntime {
       fetchImpl: this.fetchImpl,
       allowPrivateUnsubscribeHosts: this.allowPrivateUnsubscribeHosts,
       undo: (auditId: number) => this.undoAudit(auditId),
+      bulwark: this.bulwark,
     };
   }
 
@@ -1059,6 +1065,17 @@ export interface CreateRuntimeOptions {
   now?: () => number;
   allowPrivateUnsubscribeHosts?: boolean;
   timers?: boolean;
+  bulwark?: BulwarkTagSync | null;
+}
+
+/** The Bulwark tag sync for a config with an enabled bulwark section and basic JMAP auth. */
+export function bulwarkFromConfig(config: AppConfig, env: EnvMap, fetchImpl?: typeof fetch): BulwarkTagSync | null {
+  const b = config.bulwark;
+  if (!b || !b.enabled || config.jmap.auth.type !== 'basic') return null;
+  const username = env[config.jmap.auth.userEnv];
+  const password = env[config.jmap.auth.passEnv];
+  if (!username || !password) return null;
+  return createBulwarkTagSync({ url: b.url, serverUrl: b.serverUrl, username, password, ...(fetchImpl ? { fetchImpl } : {}) });
 }
 
 /** Build the runtime from a parsed AppConfig (used by the API and MCP entry points). */
@@ -1079,5 +1096,6 @@ export function createRuntimeFromConfig(config: AppConfig, opts: CreateRuntimeOp
     ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
     ...(opts.allowPrivateUnsubscribeHosts !== undefined ? { allowPrivateUnsubscribeHosts: opts.allowPrivateUnsubscribeHosts } : {}),
     ...(opts.timers !== undefined ? { timers: opts.timers } : {}),
+    bulwark: opts.bulwark !== undefined ? opts.bulwark : bulwarkFromConfig(config, env, opts.fetchImpl),
   });
 }

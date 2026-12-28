@@ -16,6 +16,7 @@ import {
   resolveMailboxRef,
   resolveSearchArgs,
   stateFromMeta,
+  syncBulwarkTags,
   tagFromInput,
   type EmailState,
   type StateTransition,
@@ -285,6 +286,8 @@ export const bulkApplyTool: AgentTool = {
 
     const matched = total ?? uniqueIds.length;
     const capped = matched > uniqueIds.length;
+    const addedKeyword = action.type === 'add_tag' ? action.tag?.keyword : action.type === 'add_label' ? action.label?.keyword : undefined;
+    const bulwark = changedIds.length > 0 ? await syncBulwarkTags(ctx, addedKeyword ? [addedKeyword] : undefined) : undefined;
     return {
       data: {
         status: 'done',
@@ -295,6 +298,7 @@ export const bulkApplyTool: AgentTool = {
         processed: uniqueIds.length,
         capped,
         succeeded: changedIds.length,
+        ...(bulwark !== undefined ? { bulwark } : {}),
         unchanged,
         failed,
         sample,
