@@ -13,6 +13,9 @@ import {
   type QueryResult,
 } from './types.ts';
 
+/** Upper bound for one body value fetched with Email/get, so a huge message cannot exhaust memory. */
+const MAX_BODY_VALUE_BYTES = 2_000_000;
+
 export type JmapAuth = { type: 'basic'; username: string; password: string } | { type: 'bearer'; token: string };
 
 export class JmapHttpError extends Error {
@@ -305,7 +308,14 @@ export class JmapClient {
   }
 
   async getEmails(ids: string[], properties: string[]): Promise<GetResult<JmapEmail> & { notFound: string[] }> {
-    const res = await this.call('Email/get', { accountId: await this.accountId(), ids, properties });
+    const args: Record<string, unknown> = { accountId: await this.accountId(), ids, properties };
+    // RFC 8621 4.2: bodyValues stays empty unless the request asks for the values. textBody
+    // falls back to the HTML part when a message has no plain text, so this covers both.
+    if (properties.includes('bodyValues')) {
+      args.fetchTextBodyValues = true;
+      args.maxBodyValueBytes = MAX_BODY_VALUE_BYTES;
+    }
+    const res = await this.call('Email/get', args);
     return {
       state: String(res.state),
       list: (res.list ?? []) as JmapEmail[],

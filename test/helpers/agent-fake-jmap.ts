@@ -11,6 +11,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
+import { type BodyFetch, bodyFetchFrom, bodyValue } from './jmap-body-values.ts';
 
 // RFC 8621 4.1.2 header fields that may not be fetched in the Text form.
 const RAW_ONLY_HEADER_FIELDS = new Set(['from', 'sender', 'reply-to', 'to', 'cc', 'bcc', 'resent-from', 'resent-sender', 'resent-reply-to', 'resent-to', 'resent-cc', 'resent-bcc', 'date', 'resent-date', 'message-id', 'in-reply-to', 'references', 'resent-message-id', 'list-help', 'list-unsubscribe', 'list-subscribe', 'list-post', 'list-owner', 'list-archive']);
@@ -1025,7 +1026,7 @@ export class AgentFakeJmapServer {
     }
   }
 
-  private emailToJmap(rec: AgentFakeEmailRecord, properties: string[] | undefined): Record<string, unknown> {
+  private emailToJmap(rec: AgentFakeEmailRecord, properties: string[] | undefined, fetch: BodyFetch = { text: false, html: false, maxBytes: 0 }): Record<string, unknown> {
     const all = properties === undefined;
     const props = properties ?? [];
     const want = (p: string) => all || props.includes(p);
@@ -1065,8 +1066,10 @@ export class AgentFakeJmapServer {
       out.htmlBody = rec.html ? [{ partId: 'html', blobId: `${rec.blobId}-html`, size: Buffer.byteLength(rec.html, 'utf8'), type: 'text/html', charset: 'utf-8', disposition: null, name: null }] : [];
     }
     if (want('bodyValues')) {
-      out.bodyValues = { '1': { value: rec.text, isEncodingProblem: false, isTruncated: false } };
-      if (rec.html) (out.bodyValues as Record<string, unknown>).html = { value: rec.html, isEncodingProblem: false, isTruncated: false };
+      const values: Record<string, unknown> = {};
+      if (fetch.text) values['1'] = bodyValue(rec.text, fetch);
+      if (fetch.html && rec.html) values.html = bodyValue(rec.html, fetch);
+      out.bodyValues = values;
     }
     if (want('headers')) out.headers = this.headerNames(rec);
     if (all) {
@@ -1109,7 +1112,7 @@ export class AgentFakeJmapServer {
         notFound.push(id);
         continue;
       }
-      list.push(this.emailToJmap(rec, properties));
+      list.push(this.emailToJmap(rec, properties, bodyFetchFrom(args)));
     }
     return { accountId: this.accountId, state: String(this.emailStateNum), list, notFound };
   }

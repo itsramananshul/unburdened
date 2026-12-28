@@ -153,6 +153,23 @@ test('Email/get returns requested properties, body values and header fields', as
   await assert.rejects(client.getEmails([id], ['id', 'bogusProperty']), (err: unknown) => err instanceof JmapMethodError && err.type === 'invalidArguments');
 });
 
+test('Email/get: body values come back only when asked for (RFC 8621 4.2), and getEmails asks', async () => {
+  const id = server.addEmail({ from: 'carol@example.test', to: ['alice@example.test'], subject: 'Body check', text: 'The body text the worker needs.' });
+  const accountId = await client.accountId();
+  const props = ['id', 'textBody', 'bodyValues'];
+  // A spec-following server leaves bodyValues empty without a fetch flag.
+  const plain = await client.call('Email/get', { accountId, ids: [id], properties: props });
+  assert.deepEqual(plain.list[0].bodyValues, {});
+  const asked = await client.call('Email/get', { accountId, ids: [id], properties: props, fetchTextBodyValues: true });
+  assert.equal(asked.list[0].bodyValues['1'].value, 'The body text the worker needs.');
+  const cut = await client.call('Email/get', { accountId, ids: [id], properties: props, fetchAllBodyValues: true, maxBodyValueBytes: 8 });
+  assert.equal(cut.list[0].bodyValues['1'].value, 'The body');
+  assert.equal(cut.list[0].bodyValues['1'].isTruncated, true);
+  // The client sets the flag itself whenever bodyValues is requested.
+  const res = await client.getEmails([id], props);
+  assert.equal(res.list[0].bodyValues!['1'].value, 'The body text the worker needs.');
+});
+
 test('Email/changes tracks created/updated/destroyed with pagination and cannotCalculateChanges', async () => {
   const s = new FakeJmapServer();
   await s.start();

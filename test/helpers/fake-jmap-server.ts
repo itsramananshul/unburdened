@@ -9,6 +9,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
+import { type BodyFetch, bodyFetchFrom, bodyValue } from './jmap-body-values.ts';
 
 // RFC 8621 4.1.2 header fields that may not be fetched in the Text form.
 const RAW_ONLY_HEADER_FIELDS = new Set(['from', 'sender', 'reply-to', 'to', 'cc', 'bcc', 'resent-from', 'resent-sender', 'resent-reply-to', 'resent-to', 'resent-cc', 'resent-bcc', 'date', 'resent-date', 'message-id', 'in-reply-to', 'references', 'resent-message-id', 'list-help', 'list-unsubscribe', 'list-subscribe', 'list-post', 'list-owner', 'list-archive']);
@@ -948,7 +949,7 @@ export class FakeJmapServer {
     }
   }
 
-  private emailToJmap(rec: FakeEmailRecord, properties: string[] | undefined): Record<string, unknown> {
+  private emailToJmap(rec: FakeEmailRecord, properties: string[] | undefined, fetch: BodyFetch = { text: false, html: false, maxBytes: 0 }): Record<string, unknown> {
     const all = properties === undefined;
     const props = properties ?? [];
     const want = (p: string) => all || props.includes(p);
@@ -982,7 +983,7 @@ export class FakeJmapServer {
       out.textBody = [{ partId: '1', blobId: rec.blobId, size: Buffer.byteLength(rec.text, 'utf8'), type: 'text/plain', charset: 'utf-8', disposition: null, name: null }];
     }
     if (want('htmlBody')) out.htmlBody = [];
-    if (want('bodyValues')) out.bodyValues = { '1': { value: rec.text, isEncodingProblem: false, isTruncated: false } };
+    if (want('bodyValues')) out.bodyValues = fetch.text ? { '1': bodyValue(rec.text, fetch) } : {};
     if (want('headers')) out.headers = this.headerNames(rec);
     for (const prop of props) {
       if (SUPPORTED_EMAIL_PROPS.has(prop)) continue;
@@ -1024,7 +1025,7 @@ export class FakeJmapServer {
         notFound.push(id);
         continue;
       }
-      list.push(this.emailToJmap(rec, properties));
+      list.push(this.emailToJmap(rec, properties, bodyFetchFrom(args)));
     }
     return { accountId: this.accountId, state: String(this.emailStateNum), list, notFound };
   }
