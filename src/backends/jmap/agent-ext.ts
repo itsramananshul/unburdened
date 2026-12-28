@@ -484,10 +484,18 @@ export class JmapAgentMailStore implements AgentMailStore {
       envelope: { mailFrom: { email: identity.email }, rcptTo },
     };
     if (input.sendAt) submissionSpec.sendAt = input.sendAt;
+    // Servers leave a submitted email where it is, so ask for it to be filed in Sent
+    // (and no longer marked as a draft) once the submission succeeds, as webmail clients do.
+    const sent = await this.findMailbox(['sent'], ['Sent', 'Sent Items', 'Sent Mail']);
+    const afterSend: Record<string, unknown> = { 'keywords/$draft': null };
+    if (sent && sent.id !== drafts.id) {
+      afterSend[`mailboxIds/${drafts.id}`] = null;
+      afterSend[`mailboxIds/${sent.id}`] = true;
+    }
     try {
       const subArgs = await this.client.call(
         'EmailSubmission/set',
-        { accountId, create: { sub1: submissionSpec } },
+        { accountId, create: { sub1: submissionSpec }, onSuccessUpdateEmail: { '#sub1': afterSend } },
         [CORE, MAIL, SUBMISSION_CAPABILITY],
       );
       const subErr = setError(subArgs.notCreated, 'sub1', 'EmailSubmission/set');

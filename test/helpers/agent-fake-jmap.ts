@@ -1373,11 +1373,14 @@ export class AgentFakeJmapServer {
           sendAt = new Date(ts).toISOString();
         }
         const submissionId = `sub${++this.submissionCounter}`;
-        // A submission moves the message to Sent, removes $draft and adds $submitted.
-        rec.mailboxIds = { [this.sentId]: true };
-        delete rec.keywords.$draft;
-        rec.keywords.$submitted = true;
-        this.emailStateNum++;
+        // Like a real server (RFC 8621 7.5), a submission leaves the email where it is.
+        // Moving it to Sent and clearing $draft happen only through onSuccessUpdateEmail.
+        const onSuccess = (args.onSuccessUpdateEmail as Record<string, Record<string, unknown>> | undefined)?.[`#${clientId}`];
+        if (onSuccess && typeof onSuccess === 'object') {
+          const res = this.applyEmailPatch(rec, onSuccess);
+          if (res.error) throw new MethodError('invalidArguments', `onSuccessUpdateEmail: ${res.error.description ?? res.error.type}`);
+          if (res.changed) this.emailStateNum++;
+        }
         this.submissions.push({
           id: submissionId,
           emailId: rec.id,

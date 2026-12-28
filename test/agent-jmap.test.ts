@@ -261,7 +261,6 @@ test('jmap agent-ext: submitEmail sends through EmailSubmission/set and files th
     assert.equal(s.drafts().length, 0);
     const sent = s.email(res.emailId);
     assert.deepEqual(sent.mailboxIds, { [s.sentId]: true });
-    assert.equal(sent.keywords.$submitted, true);
     assert.equal(sent.keywords.$draft, undefined);
     assert.equal(sent.subject, 'Hello Alice');
     assert.equal(sent.text, 'Message body');
