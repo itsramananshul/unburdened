@@ -326,6 +326,30 @@ export class FakeImapServer {
     }
   }
 
+  private parseAppended(raw: string, date: string | undefined): Content {
+    const cut = raw.indexOf('\r\n\r\n');
+    const headers: Record<string, string> = {};
+    for (const line of raw.slice(0, cut).replace(/\r\n[ \t]+/g, ' ').split('\r\n')) {
+      const colon = line.indexOf(':');
+      headers[line.slice(0, colon)] = line
+        .slice(colon + 1)
+        .trim()
+        .replace(/=\?utf-8\?b\?([^?]*)\?=/gi, (_, b64: string) => Buffer.from(b64, 'base64').toString('utf8'));
+    }
+    return {
+      from: headers.From ?? '',
+      to: headers.To ?? '',
+      subject: headers.Subject ?? '',
+      text: raw.slice(cut + 4),
+      html: null,
+      messageId: headers['Message-ID'] ?? null,
+      date: new Date(date ?? headers.Date ?? this.clock).toISOString(),
+      headers,
+      attachments: [],
+      gmailId: this.nextGmailId++,
+    };
+  }
+
   private capability(): string {
     const f = this.features;
     return [
@@ -445,6 +469,15 @@ export class FakeImapServer {
       }
       case 'SUBSCRIBE':
         return ok();
+      case 'APPEND': {
+        const target = this.boxes.get(rest[0] as string);
+        if (!target) return fail('NO', '[TRYCREATE] no such mailbox');
+        const flags = Array.isArray(rest[1]) ? (rest[1] as string[]) : [];
+        const date = rest.length - (Array.isArray(rest[1]) ? 1 : 0) > 2 ? (rest.at(-2) as string) : undefined;
+        const kept = this.features.customKeywords ? flags : flags.filter((f) => f.startsWith('\\'));
+        const uid = this.put(target, this.parseAppended(rest.at(-1) as string, date), kept, []);
+        return ok(this.features.uidplus ? `[APPENDUID ${target.uidvalidity} ${uid}]` : '');
+      }
       case 'SELECT':
       case 'EXAMINE': {
         const box = this.boxes.get(rest[0] as string);

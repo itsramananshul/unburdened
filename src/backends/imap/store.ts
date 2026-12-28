@@ -4,9 +4,11 @@
 // docs-imap.md. Two safety rules hold everywhere here: a plain EXPUNGE or CLOSE is never
 // sent, and the last copy of a message is never removed.
 
+import { randomUUID } from 'node:crypto';
 import type { FetchMessageObject, FetchQueryObject, ImapFlow, ListResponse } from 'imapflow';
 import {
   CannotCalculateChangesError,
+  type CreateEmailInput,
   type EmailQuery,
   type EmailQueryResult,
   type GetEmailsOptions,
@@ -19,6 +21,7 @@ import {
   type StateChanges,
 } from '../mail-store.ts';
 import { BASE_HEADERS, fromText, type ClassificationEmail, type EmailMeta } from '../../mail/email.ts';
+import { buildRfc5322Message } from '../jmap/store.ts';
 import { checkConnectionOptions, newClient, type ImapConnectionOptions } from './connection.ts';
 import { ImapIndex, type FolderRow, type Instance, type Rec } from './index-db.ts';
 import { addresses, contentKey, decodePart, isoDate, messageIds, parseHeaders, planBody } from './message.ts';
@@ -34,6 +37,11 @@ export interface ImapMailStoreOptions extends ImapConnectionOptions {
    * mailbox. Without it such keywords are recorded in the local index only.
    */
   keywordFolder?: (keyword: string) => string[] | null;
+  /**
+   * Mailbox paths (names, root first) that hold mail temporarily, such as snooze folders. An
+   * original message may leave one of them once this backend has copied it back into Inbox.
+   */
+  returnableFolders?: string[][];
   pollIntervalMs?: number;
   reconnectMinMs?: number;
   reconnectMaxMs?: number;
@@ -170,7 +178,12 @@ export class ImapMailStore implements MailStore {
       // Later pages read the index as the first page left it.
       if (position === 0) await this.refresh(client);
       const since = query.since ? new Date(query.since).toISOString() : null;
-      const all = this.index.liveIds(since);
+      let all = this.index.liveIds(since);
+      const mailboxId = query.mailboxId;
+      if (mailboxId) {
+        if (this.folders.length === 0) await this.loadFolders();
+        all = all.filter((id) => this.mailboxIdsOf(this.index.instancesOf(id)).includes(mailboxId));
+      }
       const ids = all.slice(position, query.limit === undefined ? undefined : position + query.limit);
       return { ids, total: all.length, ...(query.limit !== undefined ? { limit: query.limit } : {}) };
     });
@@ -241,6 +254,42 @@ export class ImapMailStore implements MailStore {
       }
       return out;
     });
+  }
+
+  async createEmail(input: CreateEmailInput): Promise<{ id: string }> {
+    if (input.mailboxIds.length === 0) throw new Error('createEmail needs at least one mailbox');
+    const keywords = (input.keywords ?? []).map((k) => k.toLowerCase());
+    const messageId = `<${(input.messageId ?? `${randomUUID()}@unburdened.invalid`).replace(/[\r\n<>\s]/g, '')}>`;
+    const { id, gmail } = await this.session(async (client) => {
+      await this.refresh(client);
+      for (const mailboxId of input.mailboxIds) this.folder(mailboxId);
+      // On Gmail a message lives in All Mail and every other mailbox is a label on it.
+      const gmail = this.isGmail(client);
+      const target = gmail ? this.pathOfRole('all')! : input.mailboxIds[0]!;
+      if (!this.syncFolders(client).some((f) => f.path === target)) throw new Error(`cannot create email in mailbox ${target}`);
+      const known = new Set(this.index.uidsIn(target));
+      const flags = keywords.map(keywordToFlag).filter((f) => f.startsWith('\\'));
+      const date = input.receivedAt !== undefined ? new Date(input.receivedAt) : new Date();
+      const appended = await client.append(target, buildRfc5322Message({ ...input, messageId }), flags, date);
+      if (!appended) throw new Error(`the server did not store the email in ${target}`);
+      await this.refresh(client);
+      let uid = appended.uid;
+      if (uid === undefined) {
+        const fresh = this.index.uidsIn(target).filter((u) => !known.has(u));
+        if (fresh.length > 0) {
+          await this.open(client, target);
+          const messages = await this.fetch(client, sequenceSet(fresh), IDENTITY_QUERY);
+          uid = messages.find((m) => m.envelope?.messageId === messageId)?.uid;
+        }
+      }
+      const instance = uid === undefined ? null : this.index.instance(target, uid);
+      if (!instance) throw new Error(`the new email was not found in ${target}`);
+      return { id: instance.rec, gmail };
+    });
+    const rest = gmail ? input.mailboxIds : input.mailboxIds.slice(1);
+    if (rest.length > 0) await this.addToMailboxes(id, rest);
+    if (keywords.length > 0) await this.setKeywords(id, { add: keywords });
+    return { id };
   }
 
   // ---- emails (write) ----
@@ -613,11 +662,12 @@ export class ImapMailStore implements MailStore {
     if (!client.capabilities.has('UIDPLUS')) this.refuse(`not removing: the server has no UIDPLUS (${where})`);
     if (source.ours === 1) return this.expunge(client, source);
 
-    // The original may only leave by moving between Inbox and Archive: the caller added a
-    // copy on the other side, so the original takes that copy's place.
+    // The original may only leave by moving between Inbox and Archive, or from a returnable
+    // folder (snooze) back to Inbox: the caller added a copy on the other side, so the
+    // original takes that copy's place.
     const role = (i: Instance): string => this.folder(i.folder).role ?? '';
     const from = role(source);
-    const to = from === 'inbox' ? 'archive' : from === 'archive' ? 'inbox' : null;
+    const to = from === 'inbox' ? 'archive' : from === 'archive' || this.isReturnable(source.folder) ? 'inbox' : null;
     const copy = others.find((i) => i.ours === 1 && role(i) === to);
     if (!copy) this.refuse(`not removing an original message (${where})`);
     if (!client.capabilities.has('MOVE')) {
@@ -632,6 +682,13 @@ export class ImapMailStore implements MailStore {
     const uid = moved.uidMap?.get(source.uid);
     this.index.deleteInstance(source.folder, source.uid);
     if (uid !== undefined) this.index.saveInstance({ ...source, folder: copy.folder, uid });
+  }
+
+  private isReturnable(path: string): boolean {
+    return (this.opts.returnableFolders ?? []).some((parts) => {
+      const id = this.prefix + parts.map((part) => encodeMailboxName(part, this.delimiter)).join(this.delimiter);
+      return id.toLowerCase() === path.toLowerCase();
+    });
   }
 
   private async gmailLabel(client: ImapFlow, instances: Instance[], folder: Folder, add: boolean): Promise<void> {
