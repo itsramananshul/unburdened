@@ -18,6 +18,7 @@
     "url": "git+https://github.com/itsramananshul/unburdened.git"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
     "imapflow": "2.15.2"
   }
 }
