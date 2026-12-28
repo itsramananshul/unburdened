@@ -179,6 +179,10 @@ Top-level sections:
 | `followUps` | `enabled`, `businessDays` (default 3), `minConfidence` (default `labels.defaultMinConfidence`), `rules`: `{ "id", "asks": true \| false, "match": { ... }, "reason" }`. Rules may match `body`. |
 | `briefing` | `enabled`, `time` (default `"08:00"` local), `from` and `to` email addresses (required when enabled), `needsReplyLabel` (default `"needs-reply"`), `deadlineLabel` (default `"deadline"`), `maxItems` (default 10). |
 | `webhook` | `enabled` (default false), `url` (http/https, no credentials in the URL), `secretEnv` (default `"UNBURDENED_WEBHOOK_SECRET"`), `timeoutMs` (default 5000). |
+| `imap` | Use an IMAP server instead of JMAP (give `imap` or `jmap`, not both). `host`, optional `port`, `security` (`"tls"` default, `"starttls"`, or `"none"` for loopback hosts only), `auth` (`{ "type": "basic", "userEnv": "...", "passEnv": "..." }` or `{ "type": "bearer", "userEnv": "...", "tokenEnv": "..." }`), `indexPath` (default `unburdened-imap.db`), `pollIntervalMs` (60000). The agent API and MCP server need JMAP. See [docs-imap.md](docs-imap.md). |
+| `agent` | The tool-using agent. Model settings (`provider`, `baseUrl`, `model`, `apiKeyEnv`, allow-lists and so on) fall back to `ai`; also `autoApprove` (default `["read-only"]`), `requireApprovalFor`, `undoSendSeconds` (10) and limits. See [docs-agent.md](docs-agent.md). |
+| `api` | Agent HTTP API. `host` (loopback only, default `127.0.0.1`), `port` (8787), `tokenEnv` (default `UNBURDENED_AGENT_TOKEN`), `maxBodyBytes` (65536). |
+| `mcp` | Agent MCP server over streamable HTTP. `host` (loopback only, default `127.0.0.1`), `port` (8788), `path` (`/mcp`), `tokenEnv` (default `UNBURDENED_AGENT_TOKEN`), `maxBodyBytes` (1048576). |
 
 AI allow-lists are optional. When `ai.allowedBaseUrls` or `ai.allowedModelPrefixes` are set,
 `check-config` and startup refuse any `ai.baseUrl` / `ai.model` outside them.
@@ -194,6 +198,9 @@ never printed, logged or stored.
 | Names in `jmap.auth` (example: `UNBURDENED_JMAP_USER`, `UNBURDENED_JMAP_PASS`, or `UNBURDENED_JMAP_TOKEN` for bearer auth) | Always required. |
 | Name in `ai.apiKeyEnv` (default `UNBURDENED_API_KEY`) | Required for `openai-compatible` unless `ai.apiKeyEnv` is `null`. |
 | Name in `webhook.secretEnv` (default `UNBURDENED_WEBHOOK_SECRET`) | Required when `webhook.enabled` is true. Used to compute the `X-Unburdened-Signature: sha256=<hex>` HMAC header over the exact POST body. |
+| Names in `api.tokenEnv` and `mcp.tokenEnv` (default `UNBURDENED_AGENT_TOKEN`) | Required by `agent-api` and `agent-mcp`: the bearer token clients must send, at least 16 characters. |
+| Name in `agent.apiKeyEnv` (default: `ai.apiKeyEnv`) | The agent's model API key, when it is not `null`. |
+| Names in `imap.auth` (defaults `UNBURDENED_IMAP_USER`, `UNBURDENED_IMAP_PASS`, or `UNBURDENED_IMAP_TOKEN` for bearer auth) | Required when the `imap` section is used. |
 
 `check-config` reports whether each required variable is set, without showing values.
 
@@ -214,6 +221,12 @@ Run with `node src/cli.ts <command>` (or `npm run cli -- <command>`). Global opt
 | `briefing --now [--dry-run]` | Build today's daily briefing immediately. `--dry-run` prints the subject and text without creating the email or recording it; without `--dry-run` the briefing email is created in Inbox (or reported as already existing). Requires `--now`. |
 | `archive-rules` | List every auto-archive rule with `[APPROVED]` or `[NOT APPROVED - logs only]` and the emails it would archive, plus emails skipped because they are important, were moved back to Inbox by the user, or are not in Inbox. Local only. |
 | `check-config` | Validate the config file, check the AI allow-lists, report which env vars are set, and summarize whether priority, auto-archive, snooze, follow-ups, briefing and the webhook are enabled. |
+| `agent-api` | Serve the agent HTTP API until Ctrl+C. Prints only its URL. |
+| `agent-mcp` | Serve the agent MCP server over streamable HTTP until Ctrl+C. Prints only its URL. |
+
+MCP clients that start the server themselves use the stdio entry point:
+`node src/mcp/stdio-main.ts --config <path>`. The agent's tools, approval policy, HTTP API and MCP
+server are described in [docs-agent.md](docs-agent.md).
 
 ## Backends
 
@@ -255,8 +268,8 @@ individual modules, CLI commands and time helpers.
 
 ## Not built yet
 
-Drafts, an MCP server and any client UI are intentionally left out; the store, worker context and
-backend interface leave room for them.
+Drafts, the agent HTTP API and the MCP server exist (see [docs-agent.md](docs-agent.md)). A client UI
+and wiring the agent into the background worker are not built yet.
 
 ## License
 
