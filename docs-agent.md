@@ -361,7 +361,14 @@ by `resolveApiToken` (minimum 16 characters, no whitespace) and compared in cons
   tool result whose text is a fenced JSON object `{status:"pending_approval",
   pending_action_id, tool, summary, reason, expires_at, message}` explaining that approval is
   needed. Pending actions are stored in the shared `AgentStore` (conversation id null) and can be
-  approved/rejected through the HTTP API (`/v1/actions/:id/approve|reject`). Tool failures are
+  approved/rejected through the HTTP API (`/v1/actions/:id/approve|reject`).
+  If the client declared the `elicitation` capability (Claude Code does, over stdio), the server
+  first asks the owner in the client's own UI: "Unburdened was asked to: <summary> ... Allow it?"
+  with one yes/no field. Only the person can answer it, not the model. Allow runs the action and
+  returns `{status:"ok", approved_by_owner:true, result}`; no or dismiss rejects it and returns
+  `{status:"declined_by_owner"}`; no answer within 10 minutes, or a client error, leaves it
+  pending. The stateless HTTP transport cannot ask, so it keeps the pending
+  result. `empty_trash` and `delete_permanently` are always asked, never auto-run. Tool failures are
   fenced error text with `isError: true`; unexpected exceptions become a generic fenced error.
 - stdio: `startMcpStdio(runtime)` or the entry point
   `node src/mcp/stdio-main.ts [--config <path>]`. stdout carries the protocol only; diagnostics go
