@@ -28,8 +28,30 @@ export const BASE_EMAIL_PROPERTIES = [
   'hasAttachment',
 ];
 
+/**
+ * Header fields that RFC 8621 (section 4.1.2) does not allow in the Text form: address, date,
+ * message-id and List-* URL fields. Strict servers such as Stalwart reject `:asText` for these
+ * with invalidArguments, so they are fetched in the Raw form and unfolded here instead.
+ */
+const RAW_ONLY_HEADERS = new Set([
+  'from', 'sender', 'reply-to', 'to', 'cc', 'bcc',
+  'resent-from', 'resent-sender', 'resent-reply-to', 'resent-to', 'resent-cc', 'resent-bcc',
+  'date', 'resent-date',
+  'message-id', 'in-reply-to', 'references', 'resent-message-id',
+  'list-help', 'list-unsubscribe', 'list-subscribe', 'list-post', 'list-owner', 'list-archive',
+]);
+
+export function isRawOnlyHeader(headerName: string): boolean {
+  return RAW_ONLY_HEADERS.has(headerName.toLowerCase());
+}
+
 export function headerPropertyName(headerName: string): string {
-  return `header:${headerName}:asText`;
+  return isRawOnlyHeader(headerName) ? `header:${headerName}:asRaw` : `header:${headerName}:asText`;
+}
+
+/** Unfold a raw header value (RFC 5322 folding) and trim the space after the colon. */
+function unfoldRaw(value: string): string {
+  return value.replace(/\r?\n[ \t]+/g, ' ').trim();
 }
 
 /** Full Email/get property list for classification, including rule header fields. */
@@ -72,11 +94,12 @@ function collectBodyText(e: JmapEmail): string {
 }
 
 function readHeaderProperty(e: JmapEmail, name: string): string | undefined {
+  const tidy = (v: string) => (isRawOnlyHeader(name) ? unfoldRaw(v) : v);
   const exact = e[headerPropertyName(name)];
-  if (typeof exact === 'string') return exact;
+  if (typeof exact === 'string') return tidy(exact);
   const wanted = headerPropertyName(name).toLowerCase();
   for (const key of Object.keys(e)) {
-    if (key.toLowerCase() === wanted && typeof e[key] === 'string') return e[key] as string;
+    if (key.toLowerCase() === wanted && typeof e[key] === 'string') return tidy(e[key] as string);
   }
   return undefined;
 }

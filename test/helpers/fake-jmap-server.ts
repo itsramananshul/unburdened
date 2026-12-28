@@ -10,6 +10,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
 
+// RFC 8621 4.1.2 header fields that may not be fetched in the Text form.
+const RAW_ONLY_HEADER_FIELDS = new Set(['from', 'sender', 'reply-to', 'to', 'cc', 'bcc', 'resent-from', 'resent-sender', 'resent-reply-to', 'resent-to', 'resent-cc', 'resent-bcc', 'date', 'resent-date', 'message-id', 'in-reply-to', 'references', 'resent-message-id', 'list-help', 'list-unsubscribe', 'list-subscribe', 'list-post', 'list-owner', 'list-archive']);
+
 export interface FakeServerOptions {
   username?: string;
   password?: string;
@@ -980,10 +983,13 @@ export class FakeJmapServer {
       if (SUPPORTED_EMAIL_PROPS.has(prop)) continue;
       const m = /^header:(.+):(asRaw|asText|asMessageIds|asURLs|asDate|asAddresses|all)$/.exec(prop);
       if (!m) throw new MethodError('invalidArguments', `unsupported Email property "${prop}"`);
+      // Like Stalwart (RFC 8621 4.1.2): the Text form is refused for address, date, message-id and List-* URL fields.
+      if (m[2] === 'asText' && RAW_ONLY_HEADER_FIELDS.has(m[1].toLowerCase())) throw new MethodError('invalidArguments', `Invalid property ${prop}`);
       const raw = this.headerValues(rec, m[1]);
       if (raw.length === 0) continue;
       const form = m[2];
-      if (form === 'asText' || form === 'asRaw') out[prop] = raw.join(', ');
+      if (form === 'asRaw') out[prop] = ' ' + raw.join(', ');
+      else if (form === 'asText') out[prop] = raw.join(', ');
       else if (form === 'asMessageIds') out[prop] = raw.join(',').split(',').map((s) => s.trim()).filter(Boolean);
       else out[prop] = raw;
     }

@@ -289,7 +289,7 @@ test('fromJmapEmail maps addresses, body values, html fallback and headers', () 
       bodyValues: { '1': { value: 'Real body' } },
       attachments: [{ name: 'stmt.pdf', type: 'application/pdf', size: 10 }],
       'header:List-Id:asText': 'bank.lists.example.test',
-      'header:List-Unsubscribe:asText': '<mailto:u@example.test>',
+      'header:List-Unsubscribe:asRaw': ' <mailto:u@example.test>,\r\n <https://u.example.test/x>',
     },
     [],
   );
@@ -298,7 +298,7 @@ test('fromJmapEmail maps addresses, body values, html fallback and headers', () 
   assert.deepEqual(email.mailboxIds, ['mb1', 'mb2']);
   assert.deepEqual(email.from, [{ name: 'Bank', email: 'bank@example.test' }]);
   assert.equal(email.headers['list-id'], 'bank.lists.example.test');
-  assert.equal(email.headers['list-unsubscribe'], '<mailto:u@example.test>');
+  assert.equal(email.headers['list-unsubscribe'], '<mailto:u@example.test>, <https://u.example.test/x>');
   assert.equal(email.headers['auto-submitted'], undefined);
   assert.deepEqual(email.attachments, [{ name: 'stmt.pdf', type: 'application/pdf', size: 10 }]);
 
@@ -309,6 +309,11 @@ test('fromJmapEmail maps addresses, body values, html fallback and headers', () 
   const props = emailFetchProperties(['X-Rule-Header', 'list-id', 'X-Rule-Header']);
   assert.ok(props.includes('header:X-Rule-Header:asText'));
   assert.equal(props.filter((p) => p.toLowerCase() === 'header:list-id:astext').length, 1);
+  // Strict servers (Stalwart) refuse the Text form for List-* URL, address, date and message-id fields.
+  assert.ok(props.includes('header:List-Unsubscribe:asRaw'));
+  assert.equal(props.some((p) => /^header:list-unsubscribe:astext$/i.test(p)), false);
+  const replyProps = emailFetchProperties(['In-Reply-To', 'References', 'From']);
+  for (const p of ['header:In-Reply-To:asRaw', 'header:References:asRaw', 'header:From:asRaw']) assert.ok(replyProps.includes(p), p);
   for (const p of ['bodyValues', 'textBody', 'keywords', 'mailboxIds', 'blobId', 'size', 'receivedAt', 'from', 'subject']) assert.ok(props.includes(p), p);
 });
 

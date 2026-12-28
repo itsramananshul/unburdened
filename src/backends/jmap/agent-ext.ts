@@ -194,7 +194,10 @@ export class JmapAgentMailStore implements AgentMailStore {
    * unsubscribe tool can tell RFC 8058 one-click lists from mailto-only ones. Best effort.
    */
   async getEmails(ids: string[], options?: GetEmailsOptions): Promise<GetEmailsResult> {
-    const res = await this.base.getEmails(ids, options);
+    // Replies need the parent's threading headers, so the agent always asks for them.
+    const headers = [...(options?.headers ?? [])];
+    for (const h of ['In-Reply-To', 'References']) if (!headers.some((x) => x.toLowerCase() === h.toLowerCase())) headers.push(h);
+    const res = await this.base.getEmails(ids, { ...(options ?? {}), headers });
     const need = res.emails.filter(
       (e) => typeof e.headers['list-unsubscribe'] === 'string' && e.headers['list-unsubscribe'].trim().length > 0 && e.headers['list-unsubscribe-post'] === undefined,
     );
