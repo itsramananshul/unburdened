@@ -42,6 +42,7 @@ export const REVERSIBLE_TOOL_NAMES = [
   'delete_folder',
   'bulk_apply',
   'unsubscribe',
+  'undo',
 ] as const;
 
 export const DRAFT_TOOL_NAMES = ['create_draft_reply', 'create_draft'] as const;
@@ -92,6 +93,7 @@ export const TOOL_CATEGORY: Record<AgentToolName, ToolCategory> = {
   delete_folder: 'reversible',
   bulk_apply: 'reversible',
   unsubscribe: 'reversible',
+  undo: 'reversible',
   create_draft_reply: 'draft',
   create_draft: 'draft',
   send_email: 'send',

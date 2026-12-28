@@ -168,7 +168,7 @@ test('mcp http: tools/list exposes every tool; calls are fenced, validated and f
     // tools/list: every agent tool with a description and an object JSON schema.
     const tools = (await client.listTools()).tools;
     assert.equal(tools.length, ALL_AGENT_TOOLS.length);
-    assert.equal(tools.length, 41);
+    assert.equal(tools.length, 42);
     assert.deepEqual(tools.map((t) => t.name).sort(), ALL_TOOL_NAMES);
     assert.equal(new Set(tools.map((t) => t.name)).size, tools.length);
     for (const t of tools) {

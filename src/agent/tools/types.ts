@@ -37,6 +37,8 @@ export interface AgentToolContext {
   fetchImpl: typeof fetch;
   /** True when the unsubscribe fetch may call private/loopback hosts (tests only). */
   allowPrivateUnsubscribeHosts: boolean;
+  /** Reverse an audited change (same as POST /v1/audit/:id/undo). */
+  undo: (auditId: number) => Promise<{ auditId: number; tool: string; status: 'undone'; details: Record<string, unknown> }>;
 }
 
 export interface AgentToolOutcome {

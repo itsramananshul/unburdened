@@ -65,6 +65,11 @@ const DRAFT_VERB = /\b(draft|drafts|drafting|write|prepare|compose)\b/;
 const REPLY_TO = /\b(reply|respond)\s+(?:to|back)\b/;
 
 const FOLDER_INTENT = /\bfolders?\b/;
+/** "move ... to a folder called Newsletters", "file them in a new folder named Receipts" */
+const MOVE_INTO_NAMED_FOLDER = /\b(move|put|file|sort|copy)\b.{0,160}\b(folders?|mailbox(?:es)?)\s+(called|named)\b/;
+/** "move X to Y", "put these into Archive/2026" (moving one or many emails to a folder) */
+const MOVE_TO = /\b(move|put|file)\b.{0,160}\b(to|into)\b/;
+const UNDO_INTENT = /\b(undo|revert|reverse|roll ?back|unsend)\b|\b(put|move)\s+(it|them|that|those|these)\s+back\b|\btake\s+(it|that)\s+back\b/;
 
 function matchesToolIntent(toolName: string, q: string): boolean {
   switch (toolName) {
@@ -104,6 +109,7 @@ function matchesToolIntent(toolName: string, q: string): boolean {
     case 'not_spam':
       return /\b(not spam|not junk|unspam)\b/.test(q);
     case 'add_tag':
+    case 'add_label':
     case 'create_tag':
       return (
         /\b(add|apply|give|put|create|make|new|define|set up)\b.{0,40}\b(tag|tags|label|labels)\b/.test(q) ||
@@ -111,15 +117,19 @@ function matchesToolIntent(toolName: string, q: string): boolean {
         /\bnew\s+(tag|label)\b/.test(q)
       );
     case 'remove_tag':
+    case 'remove_label':
       return /\b(remove|delete|drop|clear|untag|take off)\b.{0,40}\b(tag|tags|label|labels)\b/.test(q) || /\buntag\b/.test(q);
     case 'create_folder':
-      return FOLDER_INTENT.test(q) && /\b(create|make|add|new|set up|start)\b/.test(q);
+      // "make a folder", or "move/put/file ... into a folder called X" (the user named a folder that may not exist yet).
+      return (FOLDER_INTENT.test(q) && /\b(create|make|add|new|set up|start)\b/.test(q)) || MOVE_INTO_NAMED_FOLDER.test(q);
     case 'rename_folder':
       return FOLDER_INTENT.test(q) && /\brename\b/.test(q);
     case 'move_folder':
       return FOLDER_INTENT.test(q) && /\bmove\b/.test(q) && /\b(into|to|under|inside|another|parent)\b/.test(q);
     case 'delete_folder':
       return FOLDER_INTENT.test(q) && /\b(delete|remove|get rid of|drop)\b/.test(q);
+    case 'undo':
+      return UNDO_INTENT.test(q);
     case 'unsubscribe':
       return /\bunsubscribe\b/.test(q);
     case 'empty_trash':
@@ -128,6 +138,7 @@ function matchesToolIntent(toolName: string, q: string): boolean {
       return /\b(permanently|permanent|forever)\b/.test(q) && /\b(delete|remove|erase)\b/.test(q);
     case 'bulk_apply':
       return (
+        MOVE_TO.test(q) ||
         /\b(move|put|file|archive|label|tag|mark|trash|delete|spam|junk|apply|organize|sort|clean)\b/.test(q) &&
         /\b(all|every|each|these|those|them|everything|bulk|matching)\b/.test(q)
       );

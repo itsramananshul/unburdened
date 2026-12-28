@@ -203,6 +203,7 @@ export class AgentRuntime {
       sends: this.sendService,
       fetchImpl: this.fetchImpl,
       allowPrivateUnsubscribeHosts: this.allowPrivateUnsubscribeHosts,
+      undo: (auditId: number) => this.undoAudit(auditId),
     };
   }
 

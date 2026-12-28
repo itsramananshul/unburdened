@@ -107,7 +107,7 @@ Authorization header). `"fake"` is accepted for tests only.
 `/mcp` (default); `tokenEnv` default `UNBURDENED_AGENT_TOKEN`; `maxBodyBytes` 1024–1048576, default
 1048576.
 
-## 3. Tools (41)
+## 3. Tools (42)
 
 Every tool has a JSON schema (`additionalProperties: false`, required fields, length/range limits).
 Arguments are validated before any policy check or execution. Read tools return fenced JSON data;
@@ -133,6 +133,10 @@ Reversible (`category: "reversible"`, audited, undoable):
   undo_id, sample}`, and records **one** audit row for the whole batch. Undoing it restores every
   email's previous keywords/mailboxes in one call; emails already in the desired state are
   `unchanged`. A repeat run is a no-op with `undo_id: null`.
+- `undo`: reverses an earlier change from the audit log (same as `POST /v1/audit/:id/undo`).
+  With `audit_id` it undoes that change; without it, the most recent change from the last 24 hours
+  that can still be undone (a held send counts: undoing it cancels the send). Runs only when the
+  user asks for it ("undo that", "put them back").
 - `unsubscribe`: see section 9.
 
 Drafts (`category: "draft"`): `create_draft_reply`, `create_draft`. Drafts are created only in the
@@ -351,7 +355,7 @@ by `resolveApiToken` (minimum 16 characters, no whitespace) and compared in cons
 
 ## 13. MCP server (`src/mcp/`)
 
-- `createAgentMcpServer(runtime)` exposes `tools/list` (all 41 tools with schema and description)
+- `createAgentMcpServer(runtime)` exposes `tools/list` (all 42 tools with schema and description)
   and `tools/call`. Every call goes through `runtime.callToolDirect()`: no user conversation
   exists, so read-only tools and `cancel_send` run, any other tool returns a normal (non-error)
   tool result whose text is a fenced JSON object `{status:"pending_approval",

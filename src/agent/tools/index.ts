@@ -26,6 +26,7 @@ import { sendTools } from './send.ts';
 import { tagTools } from './tags.ts';
 import type { AgentTool } from './types.ts';
 import { unsubscribeTool } from './unsubscribe.ts';
+import { undoTool } from './undo.ts';
 
 export const READ_TOOLS: AgentTool[] = [
   searchEmailsTool,
@@ -49,6 +50,7 @@ export const ALL_AGENT_TOOLS: AgentTool[] = [
   ...folderTools,
   bulkApplyTool,
   unsubscribeTool,
+  undoTool,
   ...sendTools,
   ...destructiveTools,
   ...calendarTools,
@@ -167,6 +169,8 @@ export function describeToolCall(name: string, args: Record<string, unknown>): s
     }
     case 'unsubscribe':
       return `unsubscribe using email ${id()}`;
+    case 'undo':
+      return args.audit_id !== undefined ? `undo change #${clip(args.audit_id, 20)}` : 'undo the most recent change';
     case 'send_email':
       return `send email to ${clip(addrList(args.to), 120)} (subject: "${clip(args.subject, 60)}")${args.send_at ? ` scheduled ${clip(args.send_at, 30)}` : ''}`;
     case 'reply':
