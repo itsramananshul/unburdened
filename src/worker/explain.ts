@@ -45,8 +45,26 @@ export function explainEmail(store: Store, config: AppConfig, emailId: string): 
   const modelOutputs = store.listModelOutputs(emailId);
   const corrections = store.correctionsForEmail(emailId);
   const suppressions = store.getSuppressions(emailId);
+  const priority = store.getPriority(emailId);
+  const auditEvents = store.listAuditEvents({ emailId, limit: 200 }).reverse();
+  const snoozes = store.listSnoozes({ emailId, limit: 50 });
+  const followUps = store.listFollowUps({ emailId, limit: 50 });
+  const followUpOptout =
+    store.listFollowUpOptouts().find((o) => o.emailId === emailId || (mirror !== null && mirror.threadId !== null && o.threadId === mirror.threadId)) ?? null;
 
-  if (!mirror && !decision && changes.length === 0 && modelOutputs.length === 0 && corrections.length === 0 && suppressions.length === 0) {
+  if (
+    !mirror &&
+    !decision &&
+    changes.length === 0 &&
+    modelOutputs.length === 0 &&
+    corrections.length === 0 &&
+    suppressions.length === 0 &&
+    priority === null &&
+    auditEvents.length === 0 &&
+    snoozes.length === 0 &&
+    followUps.length === 0 &&
+    followUpOptout === null
+  ) {
     return `No local information about email ${emailId}. It may not have been seen by this worker yet (run backfill or sync first).`;
   }
 
@@ -124,6 +142,23 @@ export function explainEmail(store: Store, config: AppConfig, emailId: string): 
     }
   }
 
+  let shownPriority: { priority: string; confidence: number; source: string; reason: string; ruleId?: string | null } | null = null;
+  if (priority) {
+    shownPriority = { priority: priority.priority, confidence: priority.confidence, source: priority.source, reason: priority.reason, ruleId: priority.ruleId };
+  } else if (decision && decision.payload.priority && typeof decision.payload.priority === 'object') {
+    const p = decision.payload.priority as { priority?: string; confidence?: number; source?: string; reason?: string; ruleId?: string | null };
+    if (p.priority && p.reason) {
+      shownPriority = { priority: p.priority, confidence: p.confidence ?? 0, source: p.source ?? 'model', reason: p.reason, ruleId: p.ruleId ?? null };
+    }
+  }
+  if (shownPriority) {
+    lines.push('');
+    lines.push(
+      `Priority: ${shownPriority.priority} (source=${shownPriority.source}, confidence=${shownPriority.confidence}${shownPriority.ruleId ? `, rule=${shownPriority.ruleId}` : ''})`,
+    );
+    lines.push(`  Why: ${shownPriority.reason}`);
+  }
+
   if (modelOutputs.length > 0) {
     lines.push('');
     lines.push('Model outputs recorded:');
@@ -146,8 +181,16 @@ export function explainEmail(store: Store, config: AppConfig, emailId: string): 
       if (c.op === 'label') {
         lines.push(`    added labels: ${c.addedLabels.join(', ') || '(none)'}`);
         lines.push(`    reason: ${describeReason(c.reason)}`);
-      } else {
+      } else if (c.op === 'undo') {
         lines.push(`    undo of: ${describeReason(c.reason)}`);
+      } else if (c.op === 'archive-undo') {
+        lines.push(`    archive undo of: ${describeReason(c.reason)}`);
+      } else if (c.op === 'archive') {
+        lines.push(`    archive: ${describeReason(c.reason)}`);
+      } else if (c.op === 'snooze') {
+        lines.push(`    snooze: ${describeReason(c.reason)}`);
+      } else {
+        lines.push(`    follow-up: ${describeReason(c.reason)}`);
       }
     }
   }
@@ -163,6 +206,38 @@ export function explainEmail(store: Store, config: AppConfig, emailId: string): 
   if (suppressions.length > 0) {
     lines.push('');
     lines.push(`Suppressed labels (never re-added to this email): ${suppressions.join(', ')}`);
+  }
+
+  if (snoozes.length > 0) {
+    lines.push('');
+    lines.push('Snoozes:');
+    for (const s of snoozes) {
+      lines.push(
+        `  #${s.id} status=${s.status} option=${s.optionId} mailbox=${s.mailboxId} wakeAt=${new Date(s.wakeAt).toISOString()}${s.firedAt !== null ? ` firedAt=${new Date(s.firedAt).toISOString()}` : ''}`,
+      );
+    }
+  }
+
+  if (followUps.length > 0) {
+    lines.push('');
+    lines.push('Follow-ups:');
+    for (const f of followUps) {
+      lines.push(
+        `  #${f.id} status=${f.status} asks=${f.asks ? 'yes' : 'no'} dueAt=${new Date(f.dueAt).toISOString()}${f.toText ? ` to=${f.toText}` : ''}${f.reason ? ` reason="${oneLine(f.reason, 160)}"` : ''}`,
+      );
+    }
+  }
+  if (followUpOptout !== null) {
+    lines.push('');
+    lines.push(`Follow-up reminders opted out for this thread${followUpOptout.threadId ? ` ${followUpOptout.threadId}` : ''}.`);
+  }
+
+  if (auditEvents.length > 0) {
+    lines.push('');
+    lines.push('Autopilot audit events:');
+    for (const e of auditEvents) {
+      lines.push(`  ${new Date(e.createdAt).toISOString()} ${e.kind} ${oneLine(JSON.stringify(e.detail), 300)}`);
+    }
   }
 
   return lines.join('\n');

@@ -3,7 +3,17 @@
 // periodically (also the safety net for missed notifications or broken watch streams).
 
 import type { WorkerContext } from './context.ts';
+import { nextAutopilotDue } from './scheduler.ts';
+import type { SchedulerSummary } from './scheduler.ts';
 import { SyncEngine } from './sync.ts';
+
+function schedulerLog(s: SchedulerSummary): string | null {
+  const parts: string[] = [];
+  if (s.snoozesClaimed > 0) parts.push(`snoozes=${s.snoozesReturned + s.snoozesCancelled}/${s.snoozesClaimed}`);
+  if (s.followUpsClaimed > 0) parts.push(`followups=${s.followUpsNotified + s.followUpsCancelled}/${s.followUpsClaimed}`);
+  if (s.briefing !== null) parts.push(`briefing=${s.briefing}`);
+  return parts.length > 0 ? `scheduler: ${parts.join(' ')}` : null;
+}
 
 export interface WorkerHandle {
   engine: SyncEngine;
@@ -96,6 +106,12 @@ export function startWorker(ctx: WorkerContext, opts: StartWorkerOptions = {}): 
           if (due.processed > 0) log(`retry: processed=${due.processed} applied=${due.applied} failed=${due.failed} dead=${due.dead}`);
           continue;
         }
+        const sched = await engine.runSchedulerIfDue();
+        if (sched) {
+          const line = schedulerLog(sched);
+          if (line) log(line);
+          continue;
+        }
         if (ctx.now() >= nextReconcile) {
           nextReconcile = ctx.now() + interval;
           const r = await engine.runReconcile();
@@ -109,6 +125,8 @@ export function startWorker(ctx: WorkerContext, opts: StartWorkerOptions = {}): 
       const targets = [nextReconcile];
       const nextJob = ctx.store.earliestQueuedJobTime();
       if (nextJob !== null) targets.push(nextJob);
+      const nextAutopilot = nextAutopilotDue(ctx);
+      if (nextAutopilot !== null) targets.push(nextAutopilot);
       if (pushDirty) targets.push(ctx.now());
       const wait = Math.min(Math.max(0, Math.min(...targets) - ctx.now()), 5000);
       await waitUntil(wait);

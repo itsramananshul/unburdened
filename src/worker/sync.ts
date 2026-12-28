@@ -17,6 +17,10 @@ import type { EmailMirrorRow, RunStatus } from '../store/store.ts';
 import { mirrorFromMeta, recoverPendingChanges, type ObservedMeta } from './apply.ts';
 import { chunked, ruleHeaderNames, type WorkerContext } from './context.ts';
 import { drainJobs, emptyDrain, type DrainSummary } from './drain.ts';
+import { sentMailboxIds } from './followup.ts';
+import { observeAutopilot, type AutopilotObs } from './observations.ts';
+import { emptySchedulerSummary, nextAutopilotDue, runScheduler, type SchedulerSummary } from './scheduler.ts';
+import { ensureSnoozeFolders } from './snooze.ts';
 
 export interface ChangeStats {
   emailsSeen: number;
@@ -35,6 +39,7 @@ export interface SyncCycleResult extends ChangeStats {
   reconciled: boolean;
   mailboxesChanged: number;
   drain: DrainSummary;
+  scheduler: SchedulerSummary;
   error?: string;
 }
 
@@ -90,7 +95,8 @@ export class SyncEngine {
       try {
         const result = await this.reconcile(runId, { resetState: false });
         drain = await drainJobs(this.ctx, { fallbackRunId: runId });
-        store.finishRun(runId, 'done', { trigger: 'reconcile', ...result, drain }, null, new Date(this.ctx.now()));
+        const scheduler = await runScheduler(this.ctx);
+        store.finishRun(runId, 'done', { trigger: 'reconcile', ...result, drain, scheduler }, null, new Date(this.ctx.now()));
         return { runId, status: 'done' as RunStatus, result, drain };
       } catch (err) {
         const message = (err as Error).message;
@@ -117,6 +123,20 @@ export class SyncEngine {
     });
   }
 
+  /** Run the autopilot scheduler when a snooze, follow-up or briefing is due. Null if nothing is due. */
+  runSchedulerIfDue(): Promise<SchedulerSummary | null> {
+    const due = nextAutopilotDue(this.ctx);
+    if (due === null || due > this.ctx.now()) return Promise.resolve(null);
+    return this.serialize(() => runScheduler(this.ctx));
+  }
+
+  private async buildAutopilotObs(): Promise<AutopilotObs> {
+    const { config } = this.ctx;
+    const folders = config.snooze.enabled ? await ensureSnoozeFolders(this.ctx) : null;
+    const sentIds = config.followUps.enabled ? await sentMailboxIds(this.ctx) : new Set<string>();
+    return { folders, sentIds };
+  }
+
   private async cycle(): Promise<SyncCycleResult> {
     const { store } = this.ctx;
     const start = this.ctx.now();
@@ -130,17 +150,19 @@ export class SyncEngine {
       reconciled: false,
       mailboxesChanged: 0,
       drain: emptyDrain(),
+      scheduler: emptySchedulerSummary(),
     };
     try {
       await recoverPendingChanges(this.ctx);
       result.mailboxesChanged = await this.syncMailboxes();
+      const obs = await this.buildAutopilotObs();
 
       const state = store.getMeta('emailState');
       if (state === null) {
         result.initialBaseline = true;
-        await this.initialBaseline(runId);
+        await this.initialBaseline(runId, obs);
       } else {
-        const changed = await this.processEmailChanges(runId, state);
+        const changed = await this.processEmailChanges(runId, state, obs);
         if (changed.kind === 'reconciled') {
           result.reconciled = true;
           result.emailsSeen = changed.stats.emailsOnServer;
@@ -153,6 +175,7 @@ export class SyncEngine {
       }
 
       result.drain = await drainJobs(this.ctx, { fallbackRunId: runId });
+      result.scheduler = await runScheduler(this.ctx);
       store.finishRun(runId, 'done', { ...result }, null, new Date(this.ctx.now()));
       return result;
     } catch (err) {
@@ -246,7 +269,7 @@ export class SyncEngine {
    * First sync against a fresh database: remember the current state and mirror existing
    * emails without classifying them. Historical mail is classified by `backfill`.
    */
-  private async initialBaseline(runId: number): Promise<void> {
+  private async initialBaseline(runId: number, obs: AutopilotObs): Promise<void> {
     const { store, mail } = this.ctx;
     // Capture the state BEFORE the snapshot: anything that changes during the snapshot is
     // then reported again by the changes call and gets processed on the next cycle.
@@ -260,6 +283,7 @@ export class SyncEngine {
         if (!meta) continue;
         const prev = store.getMirror(id);
         mirrorFromMeta(store, meta, undefined, this.ctx.now());
+        observeAutopilot(this.ctx, meta, prev, obs);
         if (prev && prev.contentHash !== '' && ((prev.blobId ?? null) !== (meta.blobId ?? null) || (prev.size ?? null) !== (meta.size ?? null))) {
           changedIds.push(id);
         }
@@ -268,7 +292,7 @@ export class SyncEngine {
     store.setMeta('emailState', state);
     if (changedIds.length > 0) {
       // A pre-existing mirror (crash before the state was saved) had content that changed since.
-      await this.checkContentAndEnqueue(runId, changedIds);
+      await this.checkContentAndEnqueue(runId, changedIds, obs);
     }
   }
 
@@ -277,6 +301,7 @@ export class SyncEngine {
   private async processEmailChanges(
     runId: number,
     sinceState: string,
+    obs: AutopilotObs,
   ): Promise<{ kind: 'changes'; stats: ChangeStats } | { kind: 'reconciled'; stats: ReconcileResult }> {
     const { store, mail } = this.ctx;
     const stats = emptyChangeStats();
@@ -301,13 +326,13 @@ export class SyncEngine {
       stats.emailsSeen += created.length + updatedOnly.length + destroyed.length;
       if (created.length > 0) {
         stats.created += created.length;
-        const r = await this.handleCreated(runId, created);
+        const r = await this.handleCreated(runId, created, obs);
         stats.enqueued += r.enqueued;
         stats.contentChanges += r.enqueued;
       }
       if (updatedOnly.length > 0) {
         stats.updated += updatedOnly.length;
-        const r = await this.handleUpdated(runId, updatedOnly);
+        const r = await this.handleUpdated(runId, updatedOnly, obs);
         stats.corrections += r.corrections;
         stats.enqueued += r.enqueued;
         stats.contentChanges += r.contentChanges;
@@ -327,7 +352,7 @@ export class SyncEngine {
   }
 
   /** New emails: fetch content, hash, mirror and enqueue a classification job. */
-  private async handleCreated(runId: number, ids: string[]): Promise<{ enqueued: number }> {
+  private async handleCreated(runId: number, ids: string[], obs: AutopilotObs): Promise<{ enqueued: number }> {
     const { store, mail, config } = this.ctx;
     let enqueued = 0;
     const headers = ruleHeaderNames(config);
@@ -335,7 +360,10 @@ export class SyncEngine {
       const res = await mail.getEmails(chunk, { headers });
       for (const email of res.emails) {
         const hash = emailContentHash(email);
-        mirrorFromMeta(store, metaFromEmail(email), hash, this.ctx.now());
+        const meta = metaFromEmail(email);
+        const prev = store.getMirror(email.id);
+        mirrorFromMeta(store, meta, hash, this.ctx.now());
+        observeAutopilot(this.ctx, meta, prev, obs);
         const enq = store.enqueueJob({ emailId: email.id, contentHash: hash, runId, maxAttempts: config.worker.maxAttempts, now: this.ctx.now() });
         if (enq.created || enq.revived || enq.adopted) enqueued++;
       }
@@ -348,7 +376,7 @@ export class SyncEngine {
   }
 
   /** Updated emails: observe metadata, detect user corrections, and enqueue reclassification if content changed. */
-  private async handleUpdated(runId: number, ids: string[]): Promise<{ corrections: number; enqueued: number; contentChanges: number }> {
+  private async handleUpdated(runId: number, ids: string[], obs: AutopilotObs): Promise<{ corrections: number; enqueued: number; contentChanges: number }> {
     const { store, mail } = this.ctx;
     const out = { corrections: 0, enqueued: 0, contentChanges: 0 };
     const changedIds: string[] = [];
@@ -362,13 +390,13 @@ export class SyncEngine {
           continue;
         }
         const prev = store.getMirror(id);
-        const r = this.observeMeta(runId, meta, prev, true);
+        const r = await this.observeMeta(runId, meta, prev, true, obs);
         out.corrections += r.corrections;
         if (r.contentChanged) changedIds.push(id);
       }
     }
     if (changedIds.length > 0) {
-      const c = await this.checkContentAndEnqueue(runId, changedIds);
+      const c = await this.checkContentAndEnqueue(runId, changedIds, obs);
       out.enqueued += c.enqueued;
       out.contentChanges += c.contentChanges;
     }
@@ -380,7 +408,7 @@ export class SyncEngine {
    * Keywords with our prefix that disappeared became user removals (correction + suppression);
    * our keywords that appeared without us were user additions (correction, clears suppression).
    */
-  private observeMeta(runId: number, meta: ObservedMeta, prev: EmailMirrorRow | null, detectCorrections: boolean): ObserveResult {
+  private async observeMeta(runId: number, meta: ObservedMeta, prev: EmailMirrorRow | null, detectCorrections: boolean, obs: AutopilotObs): Promise<ObserveResult> {
     let corrections = 0;
     let contentChanged = false;
     if (prev) {
@@ -390,6 +418,8 @@ export class SyncEngine {
       contentChanged = true;
     }
     mirrorFromMeta(this.ctx.store, meta, undefined, this.ctx.now());
+    const observed = observeAutopilot(this.ctx, meta, prev, obs);
+    corrections += observed.archiveCorrections;
     return { corrections, contentChanged };
   }
 
@@ -428,7 +458,7 @@ export class SyncEngine {
   }
 
   /** For emails whose blob/size changed (or that are new): hash the content and enqueue a job if it changed. */
-  private async checkContentAndEnqueue(runId: number, ids: string[]): Promise<{ enqueued: number; contentChanges: number }> {
+  private async checkContentAndEnqueue(runId: number, ids: string[], obs: AutopilotObs): Promise<{ enqueued: number; contentChanges: number }> {
     const { store, mail, config } = this.ctx;
     const out = { enqueued: 0, contentChanges: 0 };
     const headers = ruleHeaderNames(config);
@@ -436,8 +466,10 @@ export class SyncEngine {
       const res = await mail.getEmails(chunk, { headers });
       for (const email of res.emails) {
         const hash = emailContentHash(email);
+        const meta = metaFromEmail(email);
         const prev = store.getMirror(email.id);
-        mirrorFromMeta(store, metaFromEmail(email), hash, this.ctx.now());
+        mirrorFromMeta(store, meta, hash, this.ctx.now());
+        observeAutopilot(this.ctx, meta, prev, obs);
         if (prev && prev.contentHash !== '' && prev.contentHash === hash) continue;
         out.contentChanges++;
         const enq = store.enqueueJob({ emailId: email.id, contentHash: hash, runId, maxAttempts: config.worker.maxAttempts, now: this.ctx.now() });
@@ -472,6 +504,7 @@ export class SyncEngine {
     const refreshed = await mailboxes.refresh();
     store.setMeta('mailboxState', refreshed.state);
     result.mailboxes = refreshed.mailboxes.length;
+    const obs = await this.buildAutopilotObs();
 
     let stateBefore: string | null = null;
     if (opts.resetState) stateBefore = await mail.getEmailState();
@@ -499,20 +532,20 @@ export class SyncEngine {
           newIds.push(id);
           continue;
         }
-        const r = this.observeMeta(runId, meta, prev, true);
+        const r = await this.observeMeta(runId, meta, prev, true, obs);
         result.corrections += r.corrections;
         if (r.contentChanged) changedIds.push(id);
       }
     }
     if (newIds.length > 0) {
       result.newEmails = newIds.length;
-      const c = await this.checkContentAndEnqueue(runId, newIds);
+      const c = await this.checkContentAndEnqueue(runId, newIds, obs);
       result.enqueued += c.enqueued;
       result.contentChanges += c.contentChanges;
     }
     if (changedIds.length > 0) {
       result.changedEmails = changedIds.length;
-      const c = await this.checkContentAndEnqueue(runId, changedIds);
+      const c = await this.checkContentAndEnqueue(runId, changedIds, obs);
       result.enqueued += c.enqueued;
       result.contentChanges += c.contentChanges;
     }

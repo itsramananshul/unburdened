@@ -1,10 +1,12 @@
 // Applying classifications to the mail server.
 //
-// A change only ever ADDS: label keywords like "$ai/career/interviews" and (by default)
-// memberships in real mailboxes like AI/Career/Interviews. Existing keywords and mailbox
-// memberships are kept, so an email is never made exclusive to one mailbox, and mailboxes
-// are never deleted. Every change is written to the audit log as 'pending' before the
-// server is touched and marked 'applied' once verified, so a crash can be recovered.
+// Label changes only ever ADD: label keywords like "$label:career/interviews" and, when
+// mailbox mirroring is enabled, memberships in real mailboxes like AI/Career/Interviews.
+// Existing keywords and mailbox memberships are kept, so an email is never made exclusive
+// to one mailbox, and mailboxes are never deleted. Archive, snooze and follow-up changes
+// move emails between mailboxes and are described in their own modules. Every change is
+// written to the audit log as 'pending' before the server is touched and marked 'applied'
+// once verified, so a crash can be recovered.
 // All server access goes through the MailStore interface.
 
 import type { EmailMeta } from '../mail/email.ts';
@@ -19,6 +21,7 @@ export type ObservedMeta = EmailMeta;
 export function mirrorFromMeta(store: Store, meta: ObservedMeta, contentHash?: string, now: number = Date.now()): void {
   store.upsertMirror({
     emailId: meta.emailId,
+    threadId: meta.threadId,
     ...(contentHash !== undefined ? { contentHash } : {}),
     blobId: meta.blobId,
     size: meta.size,
@@ -219,7 +222,9 @@ export interface RecoverSummary {
 
 /**
  * Resolve audit rows left 'pending' by a crash (the process died between writing the audit
- * row and recording the outcome). Purely observational: it never patches the server.
+ * row and recording the outcome). Label and undo rows are resolved observationally and
+ * never patch the server. Archive, snooze and follow-up rows may finish their remaining
+ * removals (never additions) when all their additions are already present.
  */
 export async function recoverPendingChanges(ctx: WorkerContext): Promise<RecoverSummary> {
   const summary: RecoverSummary = { applied: 0, skipped: 0, conflicts: 0, failed: 0 };
@@ -266,13 +271,72 @@ export async function recoverPendingChanges(ctx: WorkerContext): Promise<Recover
 
     const allAdditionsPresent =
       row.addedKeywords.every((k) => curKw.has(k)) && row.addedMailboxIds.every((m) => curMb.has(m));
-    if (allAdditionsPresent) {
+    if (row.op === 'label') {
+      if (allAdditionsPresent) {
+        store.markChangeApplied(row.id, { keywords: meta.keywords, mailboxIds: meta.mailboxIds }, 'recovered after restart', now);
+        mirrorFromMeta(store, meta, undefined, now);
+        summary.applied++;
+      } else if (unchangedFromBefore) {
+        store.markChangeStatus(row.id, 'skipped', 'recovered: change was never applied');
+        summary.skipped++;
+      } else {
+        store.markChangeStatus(row.id, 'conflict', 'recovered: server state differs from before and after the change; left untouched');
+        summary.conflicts++;
+      }
+      continue;
+    }
+
+    // Archive, snooze-return, follow-up and archive-undo changes both add and remove items.
+    // They are resolved observationally too, except that a crash after the additions were
+    // applied but before all removals finished lets recovery complete the missing removals
+    // (an idempotent finish of the same change; nothing is ever added out of thin air).
+    const allRemovalsDone =
+      row.removedKeywords.every((k) => !curKw.has(k)) && row.removedMailboxIds.every((m) => !curMb.has(m));
+    const finishUndoBookkeeping = () => {
+      const revertsId = typeof row.reason.revertsChangeId === 'number' ? row.reason.revertsChangeId : null;
+      if (revertsId !== null) {
+        const original = store.getChange(revertsId);
+        if (original && original.status === 'applied') store.markChangeUndone(original.id, row.runId, now);
+      }
+      const labels = Array.isArray(row.reason.removedLabels) ? (row.reason.removedLabels as string[]) : [];
+      for (const label of labels) store.addSuppression(row.emailId, label, 'undo', new Date(now));
+    };
+    if (allAdditionsPresent && allRemovalsDone) {
       store.markChangeApplied(row.id, { keywords: meta.keywords, mailboxIds: meta.mailboxIds }, 'recovered after restart', now);
+      finishUndoBookkeeping();
       mirrorFromMeta(store, meta, undefined, now);
       summary.applied++;
     } else if (unchangedFromBefore) {
       store.markChangeStatus(row.id, 'skipped', 'recovered: change was never applied');
       summary.skipped++;
+    } else if (allAdditionsPresent) {
+      const removeKw = row.removedKeywords.filter((k) => curKw.has(k));
+      const removeMb = row.removedMailboxIds.filter((m) => curMb.has(m));
+      try {
+        if (removeKw.length > 0) await mail.setKeywords(row.emailId, { remove: removeKw });
+        if (removeMb.length > 0) await mail.removeFromMailboxes(row.emailId, removeMb);
+        const fresh = (await mail.getEmailMeta([row.emailId])).get(row.emailId);
+        if (!fresh) {
+          store.markChangeStatus(row.id, 'failed', 'recovered: email no longer exists');
+          summary.failed++;
+          continue;
+        }
+        const freshKw = new Set(fresh.keywords);
+        const freshMb = new Set(fresh.mailboxIds);
+        const complete = row.removedKeywords.every((k) => !freshKw.has(k)) && row.removedMailboxIds.every((m) => !freshMb.has(m));
+        if (complete) {
+          store.markChangeApplied(row.id, { keywords: fresh.keywords, mailboxIds: fresh.mailboxIds }, 'recovered after restart (completed remaining removals)', now);
+          finishUndoBookkeeping();
+          mirrorFromMeta(store, fresh, undefined, now);
+          summary.applied++;
+        } else {
+          store.markChangeStatus(row.id, 'conflict', 'recovered: removals still missing after recovery; left for inspection');
+          summary.conflicts++;
+        }
+      } catch {
+        // Leave the row pending so the next cycle can try again.
+        summary.failed++;
+      }
     } else {
       store.markChangeStatus(row.id, 'conflict', 'recovered: server state differs from before and after the change; left untouched');
       summary.conflicts++;

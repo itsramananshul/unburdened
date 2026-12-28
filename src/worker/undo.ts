@@ -1,11 +1,12 @@
 // Undo a run: put back the emails that run changed.
 //
-// Undo is surgical. For every applied change of the run it removes ONLY the keywords and
-// mailbox memberships that the run itself added, leaving everything else on the email
-// (existing labels, flags, other mailboxes) untouched. Mailboxes are never deleted.
-// If any of the added items is no longer present (e.g. the user already removed the label
-// or moved the email out of the folder), the email is considered changed by the user since
-// the run and is skipped.
+// Undo is surgical. For every applied label change of the run it removes ONLY the keywords
+// and mailbox memberships that the run itself added. For an applied auto-archive change it
+// puts the email back in its previous mailbox (Inbox) and removes it from Archive. Everything
+// else on the email (existing labels, flags, other mailboxes) is untouched, and mailboxes
+// are never deleted. If any of the added items is no longer present (e.g. the user already
+// removed the label or moved the email out of the folder), the email is considered changed
+// by the user since the run and is skipped.
 
 import type { RunStatus } from '../store/store.ts';
 import { labelsFromKeywords, mirrorFromMeta } from './apply.ts';
@@ -41,7 +42,7 @@ export async function undoRun(ctx: WorkerContext, targetRunId: number): Promise<
   if (target.kind === 'undo') throw new Error(`run ${targetRunId} is an undo run and cannot be undone`);
   if (target.dryRun) throw new Error(`run ${targetRunId} was a dry run; nothing was changed on the server`);
 
-  const all = store.listChangesByRun(targetRunId).filter((c) => c.op === 'label');
+  const all = store.listChangesByRun(targetRunId).filter((c) => c.op === 'label' || c.op === 'archive');
   const applied = all.filter((c) => c.status === 'applied');
   const alreadyUndone = all.filter((c) => c.status === 'undone').length;
   if (applied.length === 0) {
@@ -66,9 +67,14 @@ export async function undoRun(ctx: WorkerContext, targetRunId: number): Promise<
         result.skipped.push({ emailId: change.emailId, changeId: change.id, reason: 'email-gone' });
         continue;
       }
+      const isArchive = change.op === 'archive';
       const removedKeywords = [...change.addedKeywords];
       const removedMailboxIds = [...change.addedMailboxIds];
-      if (removedKeywords.length === 0 && removedMailboxIds.length === 0) {
+      // An archive change also removed the email from its previous mailbox (Inbox); undo
+      // puts it back there first, then removes it from Archive.
+      const restoredKeywords = isArchive ? [...change.removedKeywords] : [];
+      const restoredMailboxIds = isArchive ? [...change.removedMailboxIds] : [];
+      if (removedKeywords.length === 0 && removedMailboxIds.length === 0 && restoredKeywords.length === 0 && restoredMailboxIds.length === 0) {
         result.skipped.push({ emailId: change.emailId, changeId: change.id, reason: 'nothing-added' });
         continue;
       }
@@ -89,29 +95,52 @@ export async function undoRun(ctx: WorkerContext, targetRunId: number): Promise<
       }
 
       const removedLabels = labelsFromKeywords(removedKeywords, config);
+      const toAddKeywords = restoredKeywords.filter((k) => !curKw.has(k));
+      const toAddMailboxIds = restoredMailboxIds.filter((m) => !curMb.has(m));
+      const afterKeywords = [...new Set([...meta.keywords.filter((k) => !removedKeywords.includes(k)), ...toAddKeywords])];
+      const afterMailboxIds = [...new Set([...meta.mailboxIds.filter((m) => !removedMailboxIds.includes(m)), ...toAddMailboxIds])];
 
       const undoRowId = store.insertPendingChange({
         runId: undoRunId,
         emailId: change.emailId,
-        op: 'undo',
+        op: isArchive ? 'archive-undo' : 'undo',
         beforeKeywords: meta.keywords,
         beforeMailboxIds: meta.mailboxIds,
-        afterKeywords: meta.keywords.filter((k) => !removedKeywords.includes(k)),
-        afterMailboxIds: meta.mailboxIds.filter((m) => !removedMailboxIds.includes(m)),
+        afterKeywords,
+        afterMailboxIds,
         addedLabels: [],
-        addedKeywords: removedKeywords,
-        addedMailboxIds: removedMailboxIds,
-        reason: {
-          source: 'undo',
-          undoOf: targetRunId,
-          revertsChangeId: change.id,
-          removedLabels,
-          removedFrom: { keywords: removedKeywords, mailboxIds: removedMailboxIds },
-        },
+        ...(isArchive
+          ? {
+              addedKeywords: toAddKeywords,
+              addedMailboxIds: toAddMailboxIds,
+              removedKeywords,
+              removedMailboxIds,
+              reason: {
+                source: 'undo',
+                undoOf: targetRunId,
+                revertsChangeId: change.id,
+                restoredMailboxIds,
+                removedMailboxIds,
+              },
+            }
+          : {
+              addedKeywords: removedKeywords,
+              addedMailboxIds: removedMailboxIds,
+              reason: {
+                source: 'undo',
+                undoOf: targetRunId,
+                revertsChangeId: change.id,
+                removedLabels,
+                removedFrom: { keywords: removedKeywords, mailboxIds: removedMailboxIds },
+              },
+            }),
         now: ctx.now(),
       });
 
       try {
+        // Add first, then remove, so the email is never left in zero mailboxes.
+        if (toAddKeywords.length > 0) await mail.setKeywords(change.emailId, { add: toAddKeywords });
+        if (toAddMailboxIds.length > 0) await mail.addToMailboxes(change.emailId, toAddMailboxIds);
         if (removedKeywords.length > 0) await mail.setKeywords(change.emailId, { remove: removedKeywords });
         if (removedMailboxIds.length > 0) await mail.removeFromMailboxes(change.emailId, removedMailboxIds);
       } catch (err) {
@@ -138,12 +167,12 @@ export async function undoRun(ctx: WorkerContext, targetRunId: number): Promise<
         ...removedKeywords.filter((k) => fresh!.keywords.includes(k)),
         ...removedMailboxIds.filter((m) => fresh!.mailboxIds.includes(m)),
       ];
-      store.markChangeApplied(
-        undoRowId,
-        { keywords: fresh.keywords, mailboxIds: fresh.mailboxIds },
-        stillThere.length > 0 ? `not removed: ${stillThere.join(', ')}` : null,
-        ctx.now(),
-      );
+      const stillMissing = [
+        ...toAddKeywords.filter((k) => !fresh!.keywords.includes(k)),
+        ...toAddMailboxIds.filter((m) => !fresh!.mailboxIds.includes(m)),
+      ];
+      const notes = [...(stillThere.length > 0 ? [`not removed: ${stillThere.join(', ')}`] : []), ...(stillMissing.length > 0 ? [`not restored: ${stillMissing.join(', ')}`] : [])];
+      store.markChangeApplied(undoRowId, { keywords: fresh.keywords, mailboxIds: fresh.mailboxIds }, notes.length > 0 ? notes.join('; ') : null, ctx.now());
       store.markChangeUndone(change.id, undoRunId, ctx.now());
       for (const label of removedLabels) store.addSuppression(change.emailId, label, 'undo', new Date(ctx.now()));
       mirrorFromMeta(store, fresh, undefined, ctx.now());

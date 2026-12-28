@@ -5,10 +5,14 @@
 
 import { classifyEmail, type ClassificationDecision } from '../classify/classifier.ts';
 import type { CorrectionExample } from '../classify/prompt.ts';
-import { emailContentHash } from '../mail/email.ts';
-import type { JobRow } from '../store/store.ts';
+import { emailContentHash, formatAddress } from '../mail/email.ts';
+import type { JobRow, PriorityRow } from '../store/store.ts';
 import { applyDecision } from './apply.ts';
+import { runAutoArchive, type ArchiveOutcome } from './archive.ts';
 import { ruleHeaderNames, type WorkerContext } from './context.ts';
+import { evaluateFollowUp, sentMailboxIds, type FollowUpEvalOutcome } from './followup.ts';
+import { applyPriority, type PriorityOutcome } from './priority.ts';
+import { deliverImportantWebhook } from './webhook.ts';
 
 export type ProcessOutcome =
   | { status: 'applied'; changeId: number | null; addedLabels: string[] }
@@ -100,6 +104,68 @@ export async function processJob(ctx: WorkerContext, job: JobRow, runId: number)
     throw err;
   }
 
+  const applyPayload = {
+    status: result.status,
+    changeId: result.changeId,
+    addedLabels: result.addedLabels,
+    addedKeywords: result.addedKeywords,
+    addedMailboxIds: result.addedMailboxIds,
+    mailboxPaths: result.mailboxPaths,
+    observed: result.observed,
+  };
+
+  // Inbox-autopilot steps run after labels are applied and are idempotent, so a retry
+  // after a later failure does not duplicate keywords, mailboxes or audit rows.
+  let priorityOutcome: PriorityOutcome | null = null;
+  let archiveOutcome: ArchiveOutcome | null = null;
+  let followUpOutcome: FollowUpEvalOutcome | null = null;
+  try {
+    if (result.status !== 'email-gone') {
+      if (config.priority.enabled) {
+        priorityOutcome = await applyPriority(ctx, { email, runId, contentHash });
+      }
+      const acceptedLabels = decision.accepted.map((a) => a.label);
+      archiveOutcome = await runAutoArchive(ctx, {
+        emailId,
+        contentHash,
+        acceptedLabels,
+        matchedRuleIds: decision.ruleMatches.map((m) => m.ruleId),
+        priority: priorityOutcome ? priorityOutcome.row : null,
+      });
+      if (config.webhook.enabled && priorityOutcome && priorityOutcome.row.priority === 'important') {
+        await deliverImportantWebhook(ctx, {
+          emailId,
+          contentHash,
+          fromText: email.from.map((a) => formatAddress(a)).filter(Boolean).join(', ') || null,
+          subject: email.subject,
+          labels: acceptedLabels,
+          reason: priorityOutcome.row.reason,
+        });
+      }
+      if (config.followUps.enabled) {
+        const sentIds = await sentMailboxIds(ctx);
+        followUpOutcome = await evaluateFollowUp(ctx, { email, contentHash, sentIds });
+      }
+    }
+  } catch (err) {
+    store.saveDecision({
+      emailId,
+      contentHash,
+      runId,
+      applied: result.changed,
+      payload: {
+        ...payload,
+        apply: applyPayload,
+        priority: priorityOutcome ? priorityRecord(priorityOutcome.row) : null,
+        archive: archiveOutcome,
+        followUp: followUpOutcome,
+        autopilotError: (err as Error).message,
+      },
+      now: new Date(ctx.now()),
+    });
+    throw err;
+  }
+
   store.saveDecision({
     emailId,
     contentHash,
@@ -107,15 +173,12 @@ export async function processJob(ctx: WorkerContext, job: JobRow, runId: number)
     applied: result.changed,
     payload: {
       ...payload,
-      apply: {
-        status: result.status,
-        changeId: result.changeId,
-        addedLabels: result.addedLabels,
-        addedKeywords: result.addedKeywords,
-        addedMailboxIds: result.addedMailboxIds,
-        mailboxPaths: result.mailboxPaths,
-        observed: result.observed,
-      },
+      apply: applyPayload,
+      priority: priorityOutcome
+        ? { ...priorityRecord(priorityOutcome.row), keyword: priorityOutcome.keyword, changeId: priorityOutcome.changeId }
+        : null,
+      archive: archiveOutcome,
+      followUp: followUpOutcome,
     },
     now: new Date(ctx.now()),
   });
@@ -124,4 +187,15 @@ export async function processJob(ctx: WorkerContext, job: JobRow, runId: number)
   if (result.status === 'applied') return { status: 'applied', changeId: result.changeId, addedLabels: result.addedLabels };
   if (result.status === 'email-gone') return { status: 'email-gone' };
   return { status: 'unchanged', reason: result.status };
+}
+
+function priorityRecord(row: PriorityRow): Record<string, unknown> {
+  return {
+    priority: row.priority,
+    confidence: row.confidence,
+    source: row.source,
+    reason: row.reason,
+    ruleId: row.ruleId,
+    decidedAt: row.decidedAt,
+  };
 }

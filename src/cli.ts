@@ -2,9 +2,13 @@
 //
 //   sync [--once]              run the worker (push + periodic reconcile) or one cycle
 //   backfill [--dry-run] [--since <ISO>] [--limit <n>]
-//   undo <run-id>              remove exactly what a run added
+//   undo <run-id>              remove exactly what a run added or restore archived mail
 //   runs [--limit <n>]         list runs
-//   explain <email-id>         show why an email got its labels
+//   explain <email-id>         show why an email got its labels and priority
+//   snoozes [--status <s>] [--limit <n>]
+//   followups [--status <s>] [--limit <n>]
+//   briefing --now [--dry-run] build today's daily briefing now (or preview it)
+//   archive-rules              show what each auto-archive rule would archive
 //   check-config               validate config and report which env vars are set
 //
 // The config file holds only names of environment variables; secret values are read
@@ -30,17 +34,26 @@ import { explainEmail } from './worker/explain.ts';
 import { startWorker } from './worker/run-forever.ts';
 import { SyncEngine } from './worker/sync.ts';
 import { undoRun } from './worker/undo.ts';
+import { runBriefing } from './worker/briefing.ts';
+import { hasArchiveCorrection, labelKeyword, priorityKeyword } from './worker/autopilot-util.ts';
+import type { SnoozeStatus, FollowUpStatus } from './store/store.ts';
 import type { WorkerContext } from './worker/context.ts';
 
-export const USAGE = `unburdened - background AI mail labeler for JMAP mailboxes
+export const USAGE = `unburdened - background AI mail labeler and inbox autopilot for JMAP mailboxes
 
 Usage:
   unburdened sync [--once]                    Run the worker (push + periodic reconcile); --once runs a single cycle
   unburdened backfill [--dry-run] [--since <ISO date>] [--limit <n>]
                                            Classify older mail in batches; --dry-run only writes a report
-  unburdened undo <run-id>                    Remove exactly the keywords and mailbox memberships a run added
+  unburdened undo <run-id>                    Remove exactly the keywords and mailbox memberships a run added, or restore auto-archived mail to Inbox
   unburdened runs [--limit <n>]               List runs
-  unburdened explain <email-id>               Show why an email got its labels
+  unburdened explain <email-id>               Show why an email got its labels and priority
+  unburdened snoozes [--status <s>] [--limit <n>]
+                                           List snoozed emails and their wake times
+  unburdened followups [--status <s>] [--limit <n>]
+                                           List follow-up reminders and their due times
+  unburdened briefing --now [--dry-run]       Build today's daily briefing now; --dry-run only prints it
+  unburdened archive-rules                    Show what each auto-archive rule would archive
   unburdened check-config                     Validate the config file and check which env vars are set
 
 Global options:
@@ -138,6 +151,41 @@ function cmdCheckConfig(configPath: string, io: CliIO): number {
   } else {
     io.stdout(`  Mailboxes: mirroring disabled; keywords "${config.labels.keywordPrefix}<label>" only\n`);
   }
+  const pr = config.priority;
+  io.stdout(
+    pr.enabled
+      ? `  Priority: enabled (min confidence ${pr.minConfidence}, rules: ${pr.rules.length}, important mailbox: ${pr.mailbox ? 'on' : 'off'}; keyword ${priorityKeyword(config, 'important')})\n`
+      : '  Priority: disabled\n',
+  );
+  const aa = config.autoArchive;
+  const approvedCount = aa.rules.filter((r) => r.approved).length;
+  io.stdout(
+    aa.enabled
+      ? `  Auto-archive: enabled, rules: ${aa.rules.length} (${approvedCount} approved, ${aa.rules.length - approvedCount} log-only)\n`
+      : `  Auto-archive: disabled, rules: ${aa.rules.length} (no rule will act)\n`,
+  );
+  const sn = config.snooze;
+  io.stdout(
+    sn.enabled
+      ? `  Snooze: enabled, folder "${sn.parent}", options: ${sn.options.length}, timezone ${config.timezone}\n`
+      : '  Snooze: disabled\n',
+  );
+  const fu = config.followUps;
+  io.stdout(
+    fu.enabled
+      ? `  Follow-ups: enabled, ${fu.businessDays} business day(s), min confidence ${fu.minConfidence}, rules: ${fu.rules.length}\n`
+      : '  Follow-ups: disabled\n',
+  );
+  io.stdout(
+    config.briefing.enabled
+      ? `  Briefing: enabled daily at ${config.briefing.time} (${config.timezone}), from ${config.briefing.from} to ${config.briefing.to}\n`
+      : '  Briefing: disabled\n',
+  );
+  io.stdout(
+    config.webhook.enabled
+      ? `  Webhook: enabled, url ${config.webhook.url}, secret env ${config.webhook.secretEnv}\n`
+      : '  Webhook: disabled\n',
+  );
   for (const v of requiredEnvVars(config)) {
     const set = isEnvSet(io.env, v.name);
     io.stdout(`  Env ${v.name} (${v.purpose}): ${set ? 'set' : v.required ? 'MISSING' : 'not set'}\n`);
@@ -161,6 +209,14 @@ function printSyncCycle(r: Awaited<ReturnType<SyncEngine['runCycle']>>, io: CliI
   io.stdout(
     `  jobs: ${r.drain.processed} processed, ${r.drain.applied} applied, ${r.drain.unchanged} unchanged, ${r.drain.failed} failed, ${r.drain.dead} dead${r.drain.gone ? `, ${r.drain.gone} gone` : ''}\n`,
   );
+  const s = r.scheduler;
+  if (s && (s.snoozesClaimed > 0 || s.followUpsClaimed > 0 || s.briefing !== null)) {
+    const parts: string[] = [];
+    if (s.snoozesClaimed > 0) parts.push(`snoozes returned ${s.snoozesReturned}, cancelled ${s.snoozesCancelled}, failed ${s.snoozesFailed} of ${s.snoozesClaimed}`);
+    if (s.followUpsClaimed > 0) parts.push(`follow-ups notified ${s.followUpsNotified}, cancelled ${s.followUpsCancelled}, failed ${s.followUpsFailed} of ${s.followUpsClaimed}`);
+    if (s.briefing !== null) parts.push(`briefing ${s.briefing}`);
+    io.stdout(`  autopilot: ${parts.join('; ')}\n`);
+  }
   if (r.error) io.stderr(`  error: ${r.error}\n`);
 }
 
@@ -371,6 +427,227 @@ function cmdExplain(configPath: string, args: string[], io: CliIO): number {
   }
 }
 
+// ---------- snoozes / followups ----------
+
+const SNOOZE_STATUSES: SnoozeStatus[] = ['pending', 'firing', 'returned', 'cancelled', 'gone'];
+const FOLLOWUP_STATUSES: FollowUpStatus[] = ['pending', 'firing', 'notified', 'cancelled-reply', 'cancelled-optout', 'cancelled', 'gone'];
+
+function parseLimit(flags: ParsedFlags, fallback: number): number | string {
+  const raw = flags.values.get('limit');
+  if (raw === undefined) return fallback;
+  if (!/^\d+$/.test(raw) || Number(raw) < 1) return '--limit must be a positive integer';
+  return Number(raw);
+}
+
+function cmdSnoozes(configPath: string, args: string[], io: CliIO): number {
+  const flags = parseFlags(args, [], ['status', 'limit']);
+  if (flags.error) {
+    io.stderr(`error: ${flags.error}\n`);
+    return 2;
+  }
+  if (flags.positionals.length > 0) {
+    io.stderr(`error: unexpected argument "${flags.positionals[0]}"\n`);
+    return 2;
+  }
+  const statusRaw = flags.values.get('status');
+  if (statusRaw !== undefined && !SNOOZE_STATUSES.includes(statusRaw as SnoozeStatus)) {
+    io.stderr(`error: --status must be one of ${SNOOZE_STATUSES.join(', ')}\n`);
+    return 2;
+  }
+  const limit = parseLimit(flags, 100);
+  if (typeof limit === 'string') {
+    io.stderr(`error: ${limit}\n`);
+    return 2;
+  }
+  const config = loadValidated(configPath, io);
+  const store = openStore(config);
+  try {
+    const rows = store.listSnoozes({ ...(statusRaw !== undefined ? { status: statusRaw as SnoozeStatus } : {}), limit });
+    if (rows.length === 0) {
+      io.stdout('No snoozes recorded.\n');
+      return 0;
+    }
+    io.stdout(`Snoozes (${rows.length}):\n`);
+    for (const s of rows) {
+      io.stdout(
+        `  #${s.id} ${s.status} email=${s.emailId} option=${s.optionId} wakeAt=${new Date(s.wakeAt).toISOString()} mailbox=${s.mailboxId}${s.subject ? ` subject="${s.subject.replace(/\s+/g, ' ').slice(0, 80)}"` : ''}\n`,
+      );
+    }
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+function cmdFollowups(configPath: string, args: string[], io: CliIO): number {
+  const flags = parseFlags(args, [], ['status', 'limit']);
+  if (flags.error) {
+    io.stderr(`error: ${flags.error}\n`);
+    return 2;
+  }
+  if (flags.positionals.length > 0) {
+    io.stderr(`error: unexpected argument "${flags.positionals[0]}"\n`);
+    return 2;
+  }
+  const statusRaw = flags.values.get('status');
+  if (statusRaw !== undefined && !FOLLOWUP_STATUSES.includes(statusRaw as FollowUpStatus)) {
+    io.stderr(`error: --status must be one of ${FOLLOWUP_STATUSES.join(', ')}\n`);
+    return 2;
+  }
+  const limit = parseLimit(flags, 100);
+  if (typeof limit === 'string') {
+    io.stderr(`error: ${limit}\n`);
+    return 2;
+  }
+  const config = loadValidated(configPath, io);
+  const store = openStore(config);
+  try {
+    const rows = store.listFollowUps({ ...(statusRaw !== undefined ? { status: statusRaw as FollowUpStatus } : {}), limit });
+    if (rows.length === 0) {
+      io.stdout('No follow-ups recorded.\n');
+      return 0;
+    }
+    io.stdout(`Follow-ups (${rows.length}):\n`);
+    for (const f of rows) {
+      const bits = [
+        `#${f.id}`,
+        f.status,
+        `email=${f.emailId}`,
+        `dueAt=${new Date(f.dueAt).toISOString()}`,
+        `asks=${f.asks ? 'yes' : 'no'}`,
+        ...(f.confidence !== null ? [`confidence=${f.confidence}`] : []),
+        ...(f.toText ? [`to=${f.toText}`] : []),
+        ...(f.subject ? [`subject="${f.subject.replace(/\s+/g, ' ').slice(0, 80)}"`] : []),
+        ...(f.reason ? [`reason="${f.reason.replace(/\s+/g, ' ').slice(0, 120)}"`] : []),
+      ];
+      io.stdout(`  ${bits.join(' ')}\n`);
+    }
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+// ---------- briefing ----------
+
+async function cmdBriefing(configPath: string, args: string[], io: CliIO): Promise<number> {
+  const flags = parseFlags(args, ['now', 'dry-run'], []);
+  if (flags.error) {
+    io.stderr(`error: ${flags.error}\n`);
+    return 2;
+  }
+  if (!flags.bool.has('now') || flags.positionals.length > 0) {
+    io.stderr('usage: unburdened briefing --now [--dry-run]\n');
+    return 2;
+  }
+  const config = loadValidated(configPath, io);
+  const ctx = buildContext(config, io.env, { fetchImpl: io.fetchImpl });
+  try {
+    const res = await runBriefing(ctx, { dryRun: flags.bool.has('dry-run') });
+    if (res.status === 'skipped') {
+      io.stdout(`Briefing skipped for ${res.localDate}: ${res.error ?? 'disabled in config'}.\n`);
+      return 0;
+    }
+    if (res.status === 'failed') {
+      io.stderr(`Briefing failed for ${res.localDate}: ${res.error ?? 'unknown error'}\n`);
+      return 1;
+    }
+    if (res.status === 'dry-run') {
+      io.stdout(`Briefing for ${res.localDate} (dry run; nothing was created)\n`);
+      io.stdout(`Subject: ${res.subject ?? ''}\n`);
+      io.stdout('\n' + (res.content ?? ''));
+      return 0;
+    }
+    io.stdout(`Briefing for ${res.localDate} [${res.status}]\n`);
+    if (res.emailId) io.stdout(`  email: ${res.emailId}\n`);
+    if (res.subject) io.stdout(`  subject: ${res.subject}\n`);
+    return 0;
+  } finally {
+    ctx.store.close();
+  }
+}
+
+// ---------- archive-rules ----------
+
+function cmdArchiveRules(configPath: string, args: string[], io: CliIO): number {
+  const flags = parseFlags(args, [], []);
+  if (flags.error) {
+    io.stderr(`error: ${flags.error}\n`);
+    return 2;
+  }
+  if (flags.positionals.length > 0) {
+    io.stderr(`error: unexpected argument "${flags.positionals[0]}"\n`);
+    return 2;
+  }
+  const config = loadValidated(configPath, io);
+  const store = openStore(config);
+  try {
+    const aa = config.autoArchive;
+    if (aa.rules.length === 0) {
+      io.stdout('No auto-archive rules configured.\n');
+      return 0;
+    }
+    io.stdout(`Auto-archive: ${aa.enabled ? 'enabled' : 'disabled in config (no rule will act)'}\n`);
+    const mailboxes = store.listMailboxes();
+    const inbox = mailboxes.find((m) => m.role === 'inbox') ?? null;
+    const inboxId = inbox ? inbox.id : null;
+    const mirrors = store.listMirrors(1000000);
+    const importantKw = priorityKeyword(config, 'important');
+    for (const rule of aa.rules) {
+      io.stdout(`\nRule "${rule.id}" [${rule.approved ? 'APPROVED' : 'NOT APPROVED - logs only'}]`);
+      if (rule.labels.length > 0) io.stdout(` labels=${rule.labels.join(', ')}`);
+      if (rule.rules.length > 0) io.stdout(` rules=${rule.rules.join(', ')}`);
+      if (rule.note) io.stdout(` note="${rule.note.replace(/\s+/g, ' ')}"`);
+      io.stdout('\n');
+      const matched: { m: (typeof mirrors)[number]; via: string[] }[] = [];
+      const skipped: { m: (typeof mirrors)[number]; reason: string }[] = [];
+      for (const m of mirrors) {
+        const decision = store.getDecision(m.emailId);
+        const decisionRuleIds = decision && Array.isArray(decision.payload.ruleMatches)
+          ? (decision.payload.ruleMatches as { ruleId?: string }[]).map((r) => r.ruleId).filter((r): r is string => typeof r === 'string')
+          : [];
+        const via: string[] = [];
+        for (const label of rule.labels) {
+          if (m.keywords.includes(labelKeyword(config, label))) via.push(`label ${label}`);
+        }
+        for (const id of rule.rules) {
+          if (decisionRuleIds.includes(id)) via.push(`rule ${id}`);
+        }
+        if (via.length === 0) continue;
+        const priority = store.getPriority(m.emailId);
+        if (priority?.priority === 'important' || m.keywords.includes(importantKw)) {
+          skipped.push({ m, reason: 'important' });
+          continue;
+        }
+        if (hasArchiveCorrection(store, m.emailId)) {
+          skipped.push({ m, reason: 'moved back to Inbox by user after auto-archive' });
+          continue;
+        }
+        if (inboxId !== null && !m.mailboxIds.includes(inboxId)) {
+          skipped.push({ m, reason: 'not in Inbox' });
+          continue;
+        }
+        matched.push({ m, via });
+      }
+      if (matched.length === 0) {
+        io.stdout('  would archive nothing\n');
+      } else {
+        io.stdout(`  ${rule.approved ? 'would archive' : 'would archive (log only)'} ${matched.length} email(s):\n`);
+        for (const { m, via } of matched.slice(0, 50)) {
+          io.stdout(`    - [${m.emailId}] "${(m.subject ?? '(no subject)').replace(/\s+/g, ' ').slice(0, 100)}" from ${m.fromText ?? '(unknown)'} (${via.join(', ')})\n`);
+        }
+        if (matched.length > 50) io.stdout(`    ... and ${matched.length - 50} more\n`);
+      }
+      for (const { m, reason } of skipped.slice(0, 20)) {
+        io.stdout(`  skipped [${m.emailId}] "${(m.subject ?? '(no subject)').replace(/\s+/g, ' ').slice(0, 100)}": ${reason}\n`);
+      }
+    }
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
 // ---------- entry ----------
 
 export async function runCli(argv: string[], io: CliIO): Promise<number> {
@@ -412,6 +689,14 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
         return cmdRuns(configFullPath, cmdArgs, io);
       case 'explain':
         return cmdExplain(configFullPath, cmdArgs, io);
+      case 'snoozes':
+        return cmdSnoozes(configFullPath, cmdArgs, io);
+      case 'followups':
+        return cmdFollowups(configFullPath, cmdArgs, io);
+      case 'briefing':
+        return await cmdBriefing(configFullPath, cmdArgs, io);
+      case 'archive-rules':
+        return cmdArchiveRules(configFullPath, cmdArgs, io);
       default:
         io.stderr(`error: unknown command "${command}"\n\n`);
         io.stderr(USAGE + '\n');

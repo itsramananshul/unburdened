@@ -104,6 +104,28 @@ export class MailboxManager {
     return parentId as string;
   }
 
+  /** Current cached mailbox list (loaded from the server on first use). */
+  async list(): Promise<Mailbox[]> {
+    return [...(await this.ensureLoaded())];
+  }
+
+  /** Find a mailbox by its special-use role (e.g. "inbox", "archive", "sent"), or null. */
+  async findByRole(role: string): Promise<Mailbox | null> {
+    const list = await this.ensureLoaded();
+    const lower = role.toLowerCase();
+    return list.find((m) => typeof m.role === 'string' && m.role.toLowerCase() === lower) ?? null;
+  }
+
+  /**
+   * Find the mailbox with the given role; when the server has none, reuse or create a
+   * top-level mailbox with the fallback name. Never deletes or renames anything.
+   */
+  async ensureRole(role: string, fallbackName: string): Promise<string> {
+    const byRole = await this.findByRole(role);
+    if (byRole) return byRole.id;
+    return this.ensurePath([fallbackName]);
+  }
+
   /** Resolve a mailbox id to its full path of display names (for reports), or null. */
   async pathOf(mailboxId: string): Promise<string | null> {
     const list = await this.ensureLoaded();
