@@ -28,6 +28,9 @@ test('intent: undo and label requests', () => {
     assert.equal(isUserDirected('undo', said(q)), false, q);
   }
   assert.equal(isUserDirected('add_label', said('label these as receipts')), true);
+  assert.equal(isUserDirected('add_label', said("Tag the two '[Unburdened test]' receipt emails as Receipts.")), true);
+  assert.equal(isUserDirected('add_label', said('tag these Receipts')), true);
+  assert.equal(isUserDirected('add_label', said('what tags does this email have?')), false);
   assert.equal(isUserDirected('remove_label', said('remove the label from it')), true);
 });
 

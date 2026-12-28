@@ -113,7 +113,8 @@ function matchesToolIntent(toolName: string, q: string): boolean {
     case 'create_tag':
       return (
         /\b(add|apply|give|put|create|make|new|define|set up)\b.{0,40}\b(tag|tags|label|labels)\b/.test(q) ||
-        /\b(tag|label)\b.{0,20}\b(as|with)\b/.test(q) ||
+        /\b(tag|label)\b.{0,160}\b(as|with)\b/.test(q) ||
+        /\b(tag|label)\s+(it|this|that|these|those|them|all|every|each|both|the)\b/.test(q) ||
         /\bnew\s+(tag|label)\b/.test(q)
       );
     case 'remove_tag':
