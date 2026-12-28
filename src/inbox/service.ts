@@ -409,7 +409,7 @@ export class InboxService {
         const folder = r.folder.join('/');
         if (seen.has(folder)) continue;
         seen.add(folder);
-        tabs.push({ id: `folder-${tabs.length}`, name: r.folder[r.folder.length - 1] ?? folder, type: 'folder', folder });
+        tabs.push({ id: `folder-${tabs.length}`, name: r.folder[r.folder.length - 1] ?? folder, type: 'folder', folder: [...r.folder] });
       }
     }
     return tabs;
@@ -424,7 +424,7 @@ export class InboxService {
   private async tabCondition(tab: InboxSplitTab): Promise<JmapRecord | null> {
     if (tab.type === 'important') return { hasKeyword: priorityKeyword(this.config, 'important') };
     if (tab.type === 'folder' && tab.folder) {
-      const m = await this.mailboxByPath(tab.folder);
+      const m = await this.mailboxByPath(Array.isArray(tab.folder) ? tab.folder.join('/') : String(tab.folder));
       return m ? { inMailbox: m.id } : { inMailbox: '__missing__' };
     }
     if (tab.type === 'label' && tab.label) {
