@@ -1,0 +1,21 @@
+# Local test environment (extracted test server, generated test secrets, temp dirs)
+.test-env/
+
+# Local worker state and reports
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+reports/
+
+# Local configuration (the example config is committed; real configs are not)
+mail-ai.config.json
+*.local.json
+
+# Secrets and environment files
+.env
+.env.*
+
+node_modules/
+*.log

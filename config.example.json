@@ -1,0 +1,124 @@
+{
+  "jmap": {
+    "baseUrl": "https://mail.example.com",
+    "auth": { "type": "basic", "userEnv": "MAIL_AI_JMAP_USER", "passEnv": "MAIL_AI_JMAP_PASS" },
+    "reconcileIntervalMs": 300000
+  },
+  "ai": {
+    "provider": "openai-compatible",
+    "baseUrl": "http://localhost:11434/v1",
+    "model": "llama3.2",
+    "apiKeyEnv": null,
+    "allowedBaseUrls": ["http://localhost:11434/v1"],
+    "allowedModelPrefixes": ["llama"],
+    "promptVersion": "1",
+    "maxBodyChars": 4000
+  },
+  "labels": {
+    "keywordPrefix": "$ai/",
+    "defaultMinConfidence": 0.7,
+    "maxLabelsPerEmail": 6,
+    "categories": [
+      {
+        "id": "career",
+        "name": "Career",
+        "description": "Jobs, internships, recruiting and professional opportunities.",
+        "children": [
+          { "id": "internships", "name": "Internships", "description": "Applications, recruiting threads and updates about internships." },
+          { "id": "interviews", "name": "Interviews", "description": "Interview invitations, scheduling, confirmations and thank-you threads." },
+          { "id": "offers", "name": "Offers", "description": "Job or internship offer letters and offer negotiations." },
+          { "id": "rejections", "name": "Rejections", "description": "Application rejections or positions that were filled." },
+          { "id": "fellowships", "name": "Fellowships", "description": "Fellowship and research program applications and decisions." }
+        ]
+      },
+      {
+        "id": "university",
+        "name": "University",
+        "description": "Coursework, advising, scholarships and academic life.",
+        "children": [
+          { "id": "courses", "name": "Courses", "description": "Course announcements, assignments, grades and instructor emails." },
+          { "id": "honors", "name": "Honors", "description": "Honors program, thesis and graduation requirements." },
+          { "id": "scholarships", "name": "Scholarships", "description": "Scholarship applications, deadlines and awards." },
+          { "id": "advisors", "name": "Advisors", "description": "Emails from or about academic advisors and advising appointments." }
+        ]
+      },
+      {
+        "id": "development",
+        "name": "Development",
+        "description": "Software development: code reviews, build systems, issues and dependencies.",
+        "children": [
+          { "id": "pr-reviews", "name": "PR Reviews", "description": "Pull request review requests, comments and approvals." },
+          { "id": "issues", "name": "Issues", "description": "Issue tracker notifications: new issues, mentions and assignments." },
+          { "id": "ci-failures", "name": "CI Failures", "description": "Failed builds, test runs or deployment pipelines." },
+          { "id": "dependencies", "name": "Dependencies", "description": "Dependency update notices, security advisories and lockfile bots." },
+          { "id": "security", "name": "Security", "description": "Security reports, vulnerability disclosures and account security alerts for projects." }
+        ]
+      },
+      {
+        "id": "infrastructure",
+        "name": "Infrastructure",
+        "description": "Servers, domains, hosting and other operational matters.",
+        "children": [
+          { "id": "outages", "name": "Outages", "description": "Service outages, incident alerts and status page notifications." },
+          { "id": "renewals", "name": "Renewals", "description": "Domain, server, certificate or subscription renewals for infrastructure." }
+        ]
+      },
+      {
+        "id": "finance",
+        "name": "Finance",
+        "description": "Receipts, bills, statements and subscriptions.",
+        "children": [
+          { "id": "receipts", "name": "Receipts", "description": "Purchase receipts and payment confirmations." },
+          { "id": "subscriptions", "name": "Subscriptions", "description": "Recurring subscription notices, plan changes and renewal reminders." },
+          { "id": "statements", "name": "Statements", "description": "Bank, card or account statements." }
+        ]
+      },
+      { "id": "projects", "name": "Projects", "description": "Personal projects, side projects and collaboration on them." },
+      { "id": "personal", "name": "Personal", "description": "Friends, family and personal life." },
+      { "id": "newsletters", "name": "Newsletters", "description": "Newsletters, digests and mailing lists the reader subscribed to." }
+    ],
+    "crossCutting": [
+      { "id": "urgent", "name": "Urgent", "description": "Time-sensitive and needs attention very soon.", "minConfidence": 0.8 },
+      { "id": "needs-reply", "name": "Needs Reply", "description": "The reader is expected to reply." },
+      { "id": "waiting", "name": "Waiting", "description": "The reader is waiting on someone else to respond or act." },
+      { "id": "deadline", "name": "Deadline", "description": "Contains a due date or deadline.", "minConfidence": 0.75 },
+      { "id": "fyi", "name": "FYI", "description": "Informational only; no action needed." }
+    ]
+  },
+  "rules": [
+    {
+      "id": "ci-failure-notification",
+      "labels": ["development/ci-failures"],
+      "match": { "from": "notifications@example.com", "subject": { "contains": "failed" } },
+      "note": "CI failure notification"
+    },
+    {
+      "id": "pr-review-notification",
+      "labels": ["development/pr-reviews"],
+      "match": { "from": "notifications@example.com", "subject": { "regex": "review requested|approved|changes requested", "flags": "i" } }
+    },
+    {
+      "id": "listserv-newsletter",
+      "labels": ["newsletters"],
+      "match": { "header": { "name": "List-Id", "value": { "regex": ".+" } }, "subject": { "regex": "digest|newsletter", "flags": "i" } }
+    }
+  ],
+  "apply": {
+    "mirrorMailboxes": true,
+    "mailboxRoot": "AI"
+  },
+  "worker": {
+    "dbPath": "mail-ai.db",
+    "maxAttempts": 3,
+    "retryBaseMs": 1000,
+    "retryMaxMs": 60000
+  },
+  "backfill": {
+    "batchSize": 20,
+    "reportDir": "reports",
+    "sampleSize": 5
+  },
+  "corrections": {
+    "fewShotLimit": 8
+  }
+}
