@@ -9,6 +9,7 @@ import { AgentConfigError, parseAgentConfig, type AgentConfig } from './agent/co
 import { parseApiConfig, type ApiConfig } from './api/config.ts';
 import { parseMcpConfig, type McpConfig } from './mcp/config.ts';
 import { parseDashboardConfig, type DashboardConfig } from './dashboard/config.ts';
+import { parseInboxConfig, type InboxConfig } from './inbox/config.ts';
 import { ConfigError } from './config-error.ts';
 
 export const DEFAULT_API_KEY_ENV = 'UNBURDENED_API_KEY';
@@ -345,6 +346,8 @@ export interface AppConfig {
   api: ApiConfig;
   mcp: McpConfig;
   dashboard: DashboardConfig;
+  /** The web inbox in the dashboard. */
+  inbox: InboxConfig;
   /** Derived: every configured label, keyed by label id. */
   labelIndex: LabelIndex;
 }
@@ -616,6 +619,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     'api',
     'mcp',
     'dashboard',
+    'inbox',
     '$schema',
   ];
   for (const k of Object.keys(raw)) {
@@ -1790,6 +1794,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
   const api = parseApiConfig(raw.api, errors);
   const mcp = parseMcpConfig(raw.mcp, errors);
   const dashboard = parseDashboardConfig(raw.dashboard, errors);
+  const inbox = parseInboxConfig(raw.inbox, errors, warnings);
   const agentOpts = { needsReplyLabel: briefing.needsReplyLabel };
   let agent: AgentConfig;
   try {
@@ -1828,6 +1833,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
     api,
     mcp,
     dashboard,
+    inbox,
     labelIndex,
   };
   if (errors.length > 0) throw new ConfigError(errors);
