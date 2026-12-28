@@ -9,6 +9,88 @@ Open source. Self-hosted. Unrestricted.
 
 Unburdened is a self-hosted alternative to Superhuman. It runs next to your own mail server and uses your own AI model.
 
+## Run with Docker
+
+The image runs the worker, the agent and a web dashboard in one container. You set everything up
+from the browser.
+
+1. Copy [docker-compose.yml](docker-compose.yml) and set the two required values in it:
+   `UNBURDENED_ADMIN_PASSWORD` (the dashboard password, 12 characters or more) and
+   `UNBURDENED_SECRET_KEY` (encrypts the passwords and keys you save; make one with
+   `openssl rand -base64 32`).
+2. Start it:
+
+   ```sh
+   docker compose up -d
+   ```
+
+3. Open `http://<host>:8080` and sign in with the admin password.
+4. **Connections:** enter your JMAP server address, mailbox username and app password, your AI
+   server (any OpenAI-compatible address), model and API key, your own email address (the From of
+   reply drafts) and your timezone. Use **Test connection** for the mail server and the AI, then
+   save. This writes `/data/config.json`.
+5. **Sorting:** add labels with a one-sentence description, simple rules (from / to / subject /
+   list-id contains), folder rules and auto-archive rules. New folder and archive rules start as
+   not approved, so they only log what they would do.
+6. **AI features:** switch summaries, reminders, reply drafts, priority, the daily briefing,
+   follow-ups and auto-archive on or off, then switch the worker on.
+7. **Preview:** see what it would do to your last emails. Nothing is changed.
+8. **Status:** create the agent token if you want to use the agent from Claude or another MCP
+   client. The token is shown once.
+
+Until the config is valid the container runs in setup mode: the dashboard runs and the worker and
+agent wait.
+
+**HTTPS.** Put the dashboard behind a reverse proxy with HTTPS (Caddy, Traefik, nginx) before you
+open it to the internet. The session cookie is marked `Secure` when the proxy sends
+`X-Forwarded-Proto: https`. If the proxy changes the `Host` header, or you want sign-in limits
+per visitor instead of per proxy, set `"dashboard": { "trustProxy": true }` in `/data/config.json`
+(only when the dashboard is reachable through the proxy alone). `"secureCookies": true` always
+marks the cookie `Secure`.
+
+**Ports.** 8080 is the dashboard. 8787 (agent API) and 8788 (MCP server) need the agent token;
+publish them only if you use them.
+
+**Backups.** Everything the app keeps is in the `/data` volume: `config.json` (and
+`config.json.bak`), `secrets.enc`, `unburdened.db` and `reports/`. Back up the volume. Keep
+`UNBURDENED_SECRET_KEY` somewhere safe as well: without it `secrets.enc` cannot be read and you
+have to enter the passwords and keys again.
+
+**Update.**
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+The data stays in the volume. To build the image yourself: `docker build -t unburdened .`
+
+## Dashboard
+
+`serve` starts the web dashboard when `UNBURDENED_ADMIN_PASSWORD` and `UNBURDENED_SECRET_KEY` are
+set. Without them (or when `secrets.enc` cannot be opened with the key) `serve` runs the agent and
+worker as before and prints `dashboard: not started: <reason>` on stderr.
+
+- **Address.** `127.0.0.1:8080` by default; change it in the `dashboard` config section or with
+  `UNBURDENED_DASHBOARD_HOST` / `UNBURDENED_DASHBOARD_PORT`. The Docker image listens on
+  `0.0.0.0:8080`. `GET /healthz` answers `ok` without signing in and shows nothing else.
+- **Pages.** Status (worker, last sync, queue, last error, mail and AI connection, version, agent
+  address and token), Connections, Sorting, AI features, Preview and Activity (recent emails and
+  what was done, recent runs with Undo, worker errors). There is no chat.
+- **Sign-in.** One owner password. The session cookie is `HttpOnly` and `SameSite=Strict`. A
+  session ends after 12 hours without use, after 7 days, or on sign-out. After 5 wrong passwords
+  from one address in 15 minutes, that address waits. Every change must come from the dashboard's
+  own page (Origin check), and pages are served with a strict Content Security Policy.
+- **Secrets.** Passwords and keys entered in the dashboard are stored in `secrets.enc` in the data
+  folder, encrypted with AES-256-GCM under a key derived from `UNBURDENED_SECRET_KEY` (scrypt). The
+  config file keeps only the variable names. The dashboard never shows a saved secret again, only
+  "saved" and a Replace button. The agent token is shown once, when it is created.
+- **Which value wins.** A variable set in the environment (for example in docker-compose.yml) wins
+  over the value saved in the dashboard; the dashboard says so next to the field.
+- **Saving.** Every save is checked with the same rules as `check-config`; errors are shown next
+  to the field. The config is written atomically, the previous version is kept as
+  `config.json.bak`, and the agent and worker restart with the new settings.
+
 ## Set up the AI agent on your own mail server
 
 The agent takes plain-English requests ("find emails from Sam about the invoice", "summarize this
@@ -98,7 +180,9 @@ node src/cli.ts serve --config unburdened.config.json
 This one command starts the agent, its HTTP API on `http://127.0.0.1:8787` and its MCP server on
 `http://127.0.0.1:8788/mcp`. Both only listen on this machine and need the token. With
 `"worker": { "enabled": true }` in the config it also runs the background worker (labels, filing,
-reminders and the rest) in the same process. Ask something:
+reminders and the rest) in the same process. With `UNBURDENED_ADMIN_PASSWORD` and
+`UNBURDENED_SECRET_KEY` set it also starts the web dashboard (see [Dashboard](#dashboard)). Ask
+something:
 
 ```sh
 curl -s http://127.0.0.1:8787/v1/ask \
@@ -375,6 +459,7 @@ Top-level sections:
 | `imap` | Use an IMAP server instead of JMAP (give `imap` or `jmap`, not both). `host`, optional `port`, `security` (`"tls"` default, `"starttls"`, or `"none"` for loopback hosts only), `auth` (`{ "type": "basic", "userEnv": "...", "passEnv": "..." }` or `{ "type": "bearer", "userEnv": "...", "tokenEnv": "..." }`), `indexPath` (default `unburdened-imap.db`), `pollIntervalMs` (60000). The agent API and MCP server need JMAP. See [docs-imap.md](docs-imap.md). |
 | `agent` | The tool-using agent. Model settings (`provider`, `baseUrl`, `model`, `apiKeyEnv`, allow-lists and so on) fall back to `ai`; also `autoApprove` (default `["read-only"]`), `requireApprovalFor`, `undoSendSeconds` (10) and limits. See [docs-agent.md](docs-agent.md). |
 | `api` | Agent HTTP API. `host` (loopback only, default `127.0.0.1`), `port` (8787), `tokenEnv` (default `UNBURDENED_AGENT_TOKEN`), `maxBodyBytes` (65536). |
+| `dashboard` | Web dashboard. `host` (default `127.0.0.1`), `port` (8080), `secureCookies` (default false; always mark the session cookie `Secure`), `trustProxy` (default false; trust `X-Forwarded-For` and `X-Forwarded-Host` from a reverse proxy). See [Dashboard](#dashboard). |
 | `mcp` | Agent MCP server over streamable HTTP. `host` (loopback only, default `127.0.0.1`), `port` (8788), `path` (`/mcp`), `tokenEnv` (default `UNBURDENED_AGENT_TOKEN`), `maxBodyBytes` (1048576). |
 
 AI allow-lists are optional. When `ai.allowedBaseUrls` or `ai.allowedModelPrefixes` are set,
@@ -387,7 +472,12 @@ never printed, logged or stored.
 
 | Variable | When |
 | --- | --- |
-| `UNBURDENED_CONFIG` | Optional path to the config file (default `./unburdened.config.json`). `--config <path>` overrides it. |
+| `UNBURDENED_CONFIG` | Optional path to the config file (default `config.json` in `UNBURDENED_DATA_DIR` when that is set, otherwise `./unburdened.config.json`). `--config <path>` overrides it. |
+| `UNBURDENED_DATA_DIR` | Optional folder for `config.json` and `secrets.enc` (default: the config file's folder). `/data` in the Docker image. |
+| `UNBURDENED_ADMIN_PASSWORD` | The dashboard sign-in password. Without it `serve` does not start the dashboard. |
+| `UNBURDENED_SECRET_KEY` | Encrypts `secrets.enc`, where the dashboard stores passwords and keys. Required for the dashboard. |
+| `UNBURDENED_DASHBOARD_HOST`, `UNBURDENED_DASHBOARD_PORT` | Optional. Override `dashboard.host` and `dashboard.port`. |
+| `UNBURDENED_AGENT_HOST` | Optional. Address the agent API and MCP server listen on, overriding the loopback-only `api.host` / `mcp.host` (`0.0.0.0` in the Docker image, so the published ports work). |
 | Names in `jmap.auth` (example: `UNBURDENED_JMAP_USER`, `UNBURDENED_JMAP_PASS`, or `UNBURDENED_JMAP_TOKEN` for bearer auth) | Always required. |
 | Name in `ai.apiKeyEnv` (default `UNBURDENED_API_KEY`) | Required for `openai-compatible` unless `ai.apiKeyEnv` is `null`. |
 | Name in `webhook.secretEnv` (default `UNBURDENED_WEBHOOK_SECRET`) | Required when `webhook.enabled` is true. Used to compute the `X-Unburdened-Signature: sha256=<hex>` HMAC header over the exact POST body. |
@@ -396,6 +486,10 @@ never printed, logged or stored.
 | Names in `imap.auth` (defaults `UNBURDENED_IMAP_USER`, `UNBURDENED_IMAP_PASS`, or `UNBURDENED_IMAP_TOKEN` for bearer auth) | Required when the `imap` section is used. |
 
 `check-config` reports whether each required variable is set, without showing values.
+
+Values saved in the dashboard are read from `secrets.enc` at startup and used for the variable names
+the config gives. A variable set in the environment always wins over a saved value. Every command
+reads the saved values when `UNBURDENED_SECRET_KEY` is set.
 
 ## Commands
 
@@ -414,7 +508,7 @@ Run with `node src/cli.ts <command>` (or `npm run cli -- <command>`). Global opt
 | `briefing --now [--dry-run]` | Build today's daily briefing immediately. `--dry-run` prints the subject and text without creating the email or recording it; without `--dry-run` the briefing email is created in Inbox (or reported as already existing). Requires `--now`. |
 | `archive-rules` | List every auto-archive rule with `[APPROVED]` or `[NOT APPROVED - logs only]` and the emails it would archive, plus emails skipped because they are important, were moved back to Inbox by the user, or are not in Inbox. Local only. |
 | `check-config` | Validate the config file, check the AI allow-lists, report which env vars are set, and summarize whether priority, auto-archive, snooze, follow-ups, briefing, the webhook, filing, summaries, reminders, reply drafts and the worker in `serve` are enabled. |
-| `serve` | **The one command that starts everything for the agent:** the HTTP API and the MCP server in one process, sharing one approval queue, until Ctrl+C. Prints only the two URLs (API first). JMAP only. With `worker.enabled` it also runs the background worker in the same process (its log goes to stderr) and stops it on Ctrl+C; otherwise run `sync` for the worker. |
+| `serve` | **The one command that starts everything for the agent:** the HTTP API and the MCP server in one process, sharing one approval queue, until Ctrl+C. Prints only the two URLs (API first). JMAP only. With `UNBURDENED_ADMIN_PASSWORD` and `UNBURDENED_SECRET_KEY` set it also starts the web dashboard, prints its URL first, and runs in setup mode until the config is valid (see [Dashboard](#dashboard)); otherwise it prints `dashboard: not started: <reason>` on stderr. With `worker.enabled` it also runs the background worker in the same process (its log goes to stderr) and stops it on Ctrl+C; otherwise run `sync` for the worker. |
 | `agent-api` | Serve the agent HTTP API until Ctrl+C. Prints only its URL. |
 | `agent-mcp` | Serve the agent MCP server over streamable HTTP until Ctrl+C. Prints only its URL. |
 
@@ -463,10 +557,15 @@ individual modules, CLI commands and time helpers.
 by a sentence, summaries, reply reminders, reply drafts (including an email that tries to make the
 AI forward or send mail, and a check that no submission call is ever made) and `serve` running the
 worker.
+`test/dashboard.test.ts` covers the dashboard: sign-in, the rate limit and session cookie, the
+Origin check, that saved secrets never appear in a response, the config file or the log, config
+validation and atomic saves with a `.bak`, a preview that changes nothing on the fake server, Undo
+from the Activity page, setup mode, and `serve` without an admin password.
+`test/dashboard-secrets.test.ts` covers the encrypted secret store.
 
 ## Not built yet
 
-A client UI (a chat panel inside the mail client, or a web app) and wiring the agent into the background
+A chat panel (inside the mail client or in the dashboard) and wiring the agent into the background
 worker (`sync`) are not built yet.
 
 ## License
