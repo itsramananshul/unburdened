@@ -9,6 +9,135 @@ Open source. Self-hosted. Unrestricted.
 
 Unburdened is a self-hosted alternative to Superhuman. It runs next to your own mail server and uses your own AI model.
 
+## Set up the AI agent on your own mail server
+
+The agent takes plain-English requests ("find emails from Sam about the invoice", "summarize this
+thread", "move all newsletters from last month to a folder called Newsletters", "tag these as
+Receipts", "reply saying I'll be there", "unsubscribe from this", "undo that") and carries them out
+on your mailbox. Every change is ordinary mail data (folders, keywords, sent mail), so it shows up
+in any mail client.
+
+### 1. What you need
+
+- **A mail server with JMAP** (RFC 8620 / RFC 8621), for example [Stalwart](https://stalw.art).
+  The agent needs JMAP; the background labelling worker can also use IMAP (see
+  [docs-imap.md](docs-imap.md)).
+- **A mailbox login for Unburdened.** Use an app password if your server has them (in Stalwart:
+  your account settings, then credentials / app passwords), so you can revoke it on its own.
+- **An AI model with an OpenAI-compatible chat completions API that supports tool calls**: your
+  own gateway (LiteLLM, vLLM, Ollama and so on) or a hosted provider.
+- **Node.js 26 or newer** on the machine that runs Unburdened.
+
+### 2. Install
+
+```sh
+git clone https://github.com/itsramananshul/unburdened.git
+cd unburdened
+npm install
+```
+
+### 3. Write the config file
+
+Save this as `unburdened.config.json` and change the server address, model and timezone. The file
+holds no secrets, only the names of the environment variables that do.
+
+```json
+{
+  "jmap": {
+    "baseUrl": "https://mail.example.com",
+    "auth": { "type": "basic", "userEnv": "UNBURDENED_JMAP_USER", "passEnv": "UNBURDENED_JMAP_PASS" }
+  },
+  "ai": {
+    "provider": "openai-compatible",
+    "baseUrl": "https://llm.example.com/v1",
+    "model": "your-model-name",
+    "apiKeyEnv": "UNBURDENED_API_KEY"
+  },
+  "labels": {
+    "keywordPrefix": "$label:",
+    "categories": [
+      { "id": "newsletters", "name": "Newsletters", "description": "Mailing lists and newsletters" },
+      { "id": "receipts", "name": "Receipts", "description": "Receipts, invoices and payment confirmations" }
+    ]
+  },
+  "worker": { "dbPath": "unburdened.db" },
+  "timezone": "Europe/London",
+  "agent": { "undoSendSeconds": 10 },
+  "api": { "port": 8787, "tokenEnv": "UNBURDENED_AGENT_TOKEN" },
+  "mcp": { "port": 8788, "path": "/mcp", "tokenEnv": "UNBURDENED_AGENT_TOKEN" }
+}
+```
+
+`jmap.baseUrl` is the address your mail server answers JMAP on (Unburdened reads
+`/.well-known/jmap` there). Use `"apiKeyEnv": null` for a local model that needs no key.
+
+### 4. Set the secrets and check
+
+Put the values in environment variables. Load them from your password manager or keychain rather
+than typing them into shell history.
+
+| Variable | Value |
+| --- | --- |
+| `UNBURDENED_JMAP_USER` | The mailbox login, e.g. `you@example.com` |
+| `UNBURDENED_JMAP_PASS` | Its (app) password |
+| `UNBURDENED_API_KEY` | Your AI model's API key |
+| `UNBURDENED_AGENT_TOKEN` | A random token of at least 16 characters that local clients must send. Make one with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"` |
+
+```sh
+node src/cli.ts check-config --config unburdened.config.json
+```
+
+It reports `Config OK` and whether each variable is set, without showing the values.
+
+### 5. Start it
+
+```sh
+node src/cli.ts serve --config unburdened.config.json
+```
+
+This one command starts the agent, its HTTP API on `http://127.0.0.1:8787` and its MCP server on
+`http://127.0.0.1:8788/mcp`. Both only listen on this machine and need the token. Ask something:
+
+```sh
+curl -s http://127.0.0.1:8787/v1/ask \
+  -H "Authorization: Bearer $UNBURDENED_AGENT_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"question":"Find emails from Sam about the invoice"}'
+```
+
+To follow up ("summarize it", "undo that"), send the returned `conversationId` back as
+`conversation_id`. The routes are listed in [docs-agent.md](docs-agent.md).
+
+### 6. Use it from Claude (MCP)
+
+Claude Code starts the MCP server itself over stdio. Make a small script that sets the four
+variables from your keychain and then runs
+`node /path/to/unburdened/src/mcp/stdio-main.ts --config /path/to/unburdened.config.json`, then:
+
+```sh
+claude mcp add --scope user unburdened -- /path/to/that-script
+```
+
+Over MCP every change asks you first: Claude Code shows a yes/no question from Unburdened, which
+only you can answer, not the model. Clients that cannot show that question get a pending action
+instead, which you approve with `POST /v1/actions/<id>/approve`.
+
+### 7. Try it safely first
+
+Start with read-only requests (find, summarize). Before the first move, tag or send, try it on one
+email you made for testing. Every change is in the audit log and can be undone ("undo that", or
+`POST /v1/audit/<id>/undo`).
+
+### What it will and will not do on its own
+
+- Your own request runs: if you ask it to move, tag, send or reply, it does that.
+- Anything it thinks of by itself, or anything an email asks for, waits for your approval. An email
+  that tries to give the AI orders cannot make it send, forward or delete anything.
+- Mail only goes to addresses you typed, contacts you named, or the people in the thread you reply
+  to. Sends wait in an undo window (`agent.undoSendSeconds`, default 10) before they go out.
+- Permanent delete and empty trash always ask first, even when you asked for them.
+- Tags are keywords `$label:<id>`, which Bulwark and other clients show as tags. Folders are
+  ordinary mailboxes. Sent mail is filed in your Sent folder.
+
 ## What works today
 
 The engine: a background worker that connects to a mail server and labels incoming and older mail with AI, with no
@@ -32,9 +161,9 @@ and never sends email over SMTP; the briefing is created directly in the Inbox t
   changes since a state, set keywords, add/remove mailbox membership, create an email in a mailbox
   (used by the daily briefing), and watch for changes. The worker, jobs, classifier, audit/undo,
   autopilot and corrections only use that interface. The JMAP backend lives in `src/backends/jmap/`.
-- **IMAP is planned.** An IMAP backend (for Dovecot, Gmail and others) will be added in
-  `src/backends/imap/` and selected in `src/backends/index.ts`; nothing outside `src/backends/` needs
-  to change. IMAP is not implemented yet.
+- **IMAP.** An IMAP backend (for Dovecot, Gmail and others) lives in `src/backends/imap/` and is
+  selected in `src/backends/index.ts` when the config has an `imap` section. The agent API and MCP
+  server need JMAP. See [docs-imap.md](docs-imap.md).
 - **Labels.** Each configured label has an id such as `career/interviews` and is stored as a keyword
   `<keywordPrefix><label>`, by default `$label:career/interviews` (`labels.keywordPrefix` defaults
   to `$label:`; `$ai/` also works if configured). Clients that show keyword tags, such as Bulwark,
@@ -124,7 +253,7 @@ and never sends email over SMTP; the briefing is created directly in the Inbox t
 
 - Node.js 26 or newer (the code runs directly from TypeScript source using Node's type stripping, and
   uses the built-in `node:sqlite` module).
-- No npm dependencies; nothing to install.
+- `npm install` for the two dependencies (the MCP SDK and `imapflow` for IMAP).
 - A JMAP mail account (RFC 8620 / RFC 8621) and, unless all mail is covered by rules, an
   OpenAI-compatible chat completions endpoint (for example a local Ollama server or your own
   gateway).
@@ -239,8 +368,8 @@ server are described in [docs-agent.md](docs-agent.md).
 - `convert.ts` – JMAP objects to the neutral email/mailbox model
 - `push.ts` – `EventSource` push listener used for `watchChanges`
 
-`src/backends/index.ts` chooses the backend from the config. **IMAP is planned**; it will live in
-`src/backends/imap/` and implement the same `MailStore` interface.
+`src/backends/index.ts` chooses the backend from the config. The IMAP implementation is in
+`src/backends/imap/` and implements the same `MailStore` interface.
 
 ## Tests
 
@@ -269,8 +398,8 @@ individual modules, CLI commands and time helpers.
 
 ## Not built yet
 
-Drafts, the agent HTTP API and the MCP server exist (see [docs-agent.md](docs-agent.md)). A client UI
-and wiring the agent into the background worker are not built yet.
+A client UI (a chat panel inside the mail client, or a web app) and wiring the agent into the background
+worker (`sync`) are not built yet.
 
 ## License
 
