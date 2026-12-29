@@ -196,11 +196,18 @@ textarea.ib-editor { width: 100%; resize: none; border: 0; border-radius: 0; bac
 .ib-editor-tools { display: flex; flex-wrap: wrap; align-items: center; }
 .ctools .btn { padding: 3px 9px; }
 .ctools .btn[aria-pressed="true"], .ctools .btn[aria-expanded="true"] { color: var(--accent-ink); }
-.ib-compose footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 14px 16px 24px; }
-.ib-compose footer .btn.small { padding: 3px 9px; }
+/* Quiet, compact row: a set reminder ("Remind me in 1 week") still fits on one line on desktop. */
+.ib-compose footer { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 6px 12px 16px 18px; }
+.ib-compose footer .btn { gap: 6px; }
+.ib-compose footer .btn.small { padding: 3px 7px; }
 .ib-compose footer .btn.is-set { color: var(--accent-ink); }
-.ib-compose footer .end { flex: none; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
-.ib-compose footer .check { color: var(--muted); font-size: var(--fs-ui); gap: 6px; margin-left: 6px; }
+.ib-compose footer .end { flex: none; max-width: 100%; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; margin-left: auto; }
+.ib-compose footer .check { color: var(--muted); font-size: var(--fs-small); gap: 5px; margin-left: 4px; white-space: nowrap; flex: none; }
+@media (min-width: 861px) {
+  .ib-compose footer .btn { font-size: var(--fs-ui); }
+  .ib-compose footer .btn.primary { padding: 6px 11px; }
+  .ib-compose footer .btn.small { font-size: var(--fs-small); }
+}
 .send-btn { gap: 10px; }
 .ib-compose .send-btn { margin-right: 6px; }
 .kbd-hint {
@@ -318,8 +325,8 @@ dialog.ib-help { width: min(1040px, calc(100vw - 24px)); max-width: none; max-he
 
 /* ---------- inbox settings ---------- */
 #content .grow { flex: 1; min-width: 0; }
-.card ul.stack { list-style: none; margin: 0; padding: 0; }
-.card ul.stack > li { padding: 6px 0; border-bottom: 1px solid var(--line); }
-.card ul.stack > li:last-child { border-bottom: 0; }
-.card input[type="color"] { width: 44px; height: 32px; padding: 2px; }
-@media (max-width: 860px) { .card input[type="color"] { height: 40px; } }
+.group ul.stack { list-style: none; margin: 0; padding: 0; }
+.group ul.stack > li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.group ul.stack > li:last-child { border-bottom: 0; }
+.group input[type="color"] { width: 44px; height: 32px; padding: 2px; }
+@media (max-width: 860px) { .group input[type="color"] { height: 40px; } }

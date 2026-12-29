@@ -87,6 +87,22 @@ function fullDate(iso) {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? '' : fullFmt.format(d);
 }
+// Snooze options come from the config as a kind ("this-weekend") and a wall-clock time.
+// Show words: "This weekend · Sat 9:00 AM".
+const SNOOZE_HINTS = {
+  today: ['Today', ''],
+  tomorrow: ['Tomorrow', ''],
+  'this-weekend': ['This weekend', 'Sat'],
+  'next-week': ['Next week', 'Mon'],
+  'next-month': ['Next month', '1st'],
+};
+function snoozeHint(o) {
+  const [label, day] = SNOOZE_HINTS[o.kind] || [o.kind || '', ''];
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(o.time || ''));
+  const time = m ? timeFmt.format(new Date(2000, 0, 1, +m[1], +m[2])) : '';
+  const when = [day, time].filter(Boolean).join(' ');
+  return when ? `${label} · ${when}` : label;
+}
 function fmtSize(n) {
   if (!Number.isFinite(n) || n <= 0) return '';
   if (n < 1024) return `${n}\u00a0B`;
@@ -1417,7 +1433,7 @@ export async function mountInbox(root, params, ui) {
     );
     p = picker(
       'Snooze until',
-      sz.options.map((o) => ({ title: o.name, hint: o.time ? `${o.kind} ${o.time}` : o.kind, run: () => void snoozeTo({ optionId: o.id }, ids) })),
+      sz.options.map((o) => ({ title: o.name, hint: snoozeHint(o), run: () => void snoozeTo({ optionId: o.id }, ids) })),
       { extra },
     );
   }
