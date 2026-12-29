@@ -7,7 +7,7 @@ import { BINDINGS, displayKeys, eventStep, lookup } from './inbox-keys.js';
 import { enqueue, replayPlan, requestFor } from './inbox-queue.js';
 import { matchSnippets } from './inbox-snippets.js';
 import { openCompose } from './inbox-compose.js';
-import { buttonName, nodes, overflowPlan } from './inbox-dom.js';
+import { buttonName, labelFor, nodes, overflowPlan } from './inbox-dom.js';
 import { askPanel, threadAi } from './inbox-ai.js';
 
 const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
@@ -375,7 +375,6 @@ export async function mountInbox(root, params, ui) {
     }
   }
 
-  const labelBy = (kw) => (state.boot.labels || []).find((l) => l.keyword === kw);
   const mailboxBy = (id) => (state.boot.mailboxes || []).find((m) => m.id === id);
   const roleBox = (role) => (state.boot.mailboxes || []).find((m) => m.role === role);
   const defaultTab = () => (state.boot.tabs && state.boot.tabs[0] ? state.boot.tabs[0].id : null);
@@ -686,10 +685,10 @@ export async function mountInbox(root, params, ui) {
     if (t.muted) meta.append(icon('mute', 'Muted'));
     if (t.receivedAt) meta.append(h('time', { datetime: t.receivedAt, title: fullDate(t.receivedAt), text: shortDate(t.receivedAt) }));
     const labels = (t.labels || []).slice(0, 3).map((kw) => {
-      const l = labelBy(kw);
+      const l = labelFor(kw, state.boot.labels);
       const dot = h('span', { class: 'dot', 'aria-hidden': 'true' });
-      if (l && l.color) dot.style.background = l.color;
-      return h('span', { class: 'lbl' }, dot, l ? l.name : kw.replace(/^.*[/:]/, ''));
+      if (l.color) dot.style.background = l.color;
+      return h('span', { class: 'lbl' }, dot, l.name);
     });
     const row = h(
       'div',
@@ -938,10 +937,10 @@ export async function mountInbox(root, params, ui) {
       { key: 'forward', icon: 'forward', label: 'Forward', keys: 'f', run: () => compose({ mode: 'forward', emailId: last.id }), priority: 80 },
     ]);
     const labelChips = (item ? item.labels : []).map((kw) => {
-      const l = labelBy(kw);
+      const l = labelFor(kw, state.boot.labels);
       const dot = h('span', { class: 'dot', 'aria-hidden': 'true' });
-      if (l && l.color) dot.style.background = l.color;
-      return h('span', { class: 'lbl' }, dot, l ? l.name : kw);
+      if (l.color) dot.style.background = l.color;
+      return h('span', { class: 'lbl' }, dot, l.name);
     });
     const head = h(
       'header',

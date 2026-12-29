@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { buttonName, nodes, overflowPlan } from '../src/dashboard/static/inbox-dom.js';
+import { buttonName, labelFor, nodes, overflowPlan } from '../src/dashboard/static/inbox-dom.js';
 import { REWRITES, reasonText, splitOwnText, voiceMode } from '../src/dashboard/static/inbox-ai.js';
 import { BINDINGS, findDuplicates } from '../src/dashboard/static/inbox-keys.js';
 
@@ -209,4 +209,34 @@ test('the AI page code never calls the send endpoints, and Ask AI uses Allow/Dec
   assert.ok(BINDINGS.some((b) => b.keys === 'mod+j' && b.action === 'ask-ai'));
   assert.deepEqual(findDuplicates(BINDINGS), []);
   assert.match(read('sw.js'), /'\/assets\/inbox-ai\.js'/);
+});
+
+test('label chips show the label name for every keyword form, in the list and in the reading pane', () => {
+  const labels = [
+    { keyword: '$label:career', id: 'career', name: 'Career', color: '#ff0000', source: 'label' },
+    { keyword: '$label:career/interviews', id: 'career/interviews', name: 'Career/Interviews', color: null, source: 'label' },
+    { keyword: '$label:newsletters', id: 'newsletters', name: 'Newsletters', color: null, source: 'label' },
+  ];
+  assert.equal(labelFor('$label:career/interviews', labels).name, 'Career/Interviews');
+  // The bug: mail tagged with the last part only showed "$label:interviews" in the reading pane.
+  assert.equal(labelFor('$label:interviews', labels).name, 'Career/Interviews');
+  assert.equal(labelFor('$label:career', labels).color, '#ff0000');
+  assert.equal(labelFor('career', labels).name, 'Career');
+  // Unknown keywords never show the raw "$label:" form.
+  assert.equal(labelFor('$label:side-projects', labels).name, 'Side projects');
+  assert.equal(labelFor('$label:a/b', []).name, 'B');
+  // Both places use the helper; neither falls back to the raw keyword.
+  const js = read('inbox.js');
+  assert.equal((js.match(/labelFor\(kw, state\.boot\.labels\)/g) ?? []).length, 2);
+  assert.doesNotMatch(js, /l \? l\.name : kw\)/);
+});
+
+test('page headings keep focus after navigation without a focus box, unless the owner uses Tab', () => {
+  const css = read('app.css');
+  assert.match(css, /h1\[tabindex="-1"\]:focus \{ outline: none; \}/);
+  assert.match(css, /html\[data-input="tab"\] h1\[tabindex="-1"\]:focus-visible \{ outline: 2px solid var\(--focus\)/);
+  const app = read('app.js');
+  assert.match(app, /heading\.focus\(\{ preventScroll: true \}\)/, 'the heading still gets focus');
+  assert.match(app, /e\.key === 'Tab'\) document\.documentElement\.dataset\.input = 'tab'/);
+  assert.match(app, /addEventListener\('pointerdown'/);
 });

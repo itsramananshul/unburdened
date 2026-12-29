@@ -37,3 +37,26 @@ export function overflowPlan(items, available, gap = 4, moreWidth = 40) {
 export function buttonName(label, shortcut) {
   return shortcut ? `${label} (${shortcut})` : label;
 }
+
+/**
+ * The label for a keyword on a message, from the label list of the bootstrap. Mail can carry
+ * a label as its full keyword ("$label:career/interviews"), by id, or (from other clients) by
+ * its last part only ("$label:interviews"); all of them show the label's display name. A
+ * keyword no label matches shows its last part, never the raw keyword.
+ * Returns { name, color, label } where label is the matching entry or null.
+ */
+export function labelFor(keyword, labels) {
+  const list = Array.isArray(labels) ? labels : [];
+  const kw = String(keyword || '');
+  let l = list.find((x) => x.keyword === kw);
+  const bare = kw.replace(/^\$label:/i, '').replace(/^\$/, '');
+  if (!l) l = list.find((x) => x.id === bare || x.id === bare.toLowerCase());
+  if (!l) {
+    const leaf = bare.toLowerCase();
+    const byLeaf = list.filter((x) => typeof x.id === 'string' && x.id.split('/').pop() === leaf);
+    if (byLeaf.length === 1) l = byLeaf[0];
+  }
+  if (l) return { name: l.name, color: l.color || null, label: l };
+  const last = bare.split(/[/:]/).pop() || bare || kw;
+  return { name: last.charAt(0).toUpperCase() + last.slice(1).replace(/[-_]+/g, ' '), color: null, label: null };
+}
