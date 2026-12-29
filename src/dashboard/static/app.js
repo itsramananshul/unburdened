@@ -233,6 +233,7 @@ window.addEventListener('beforeunload', (e) => {
 
 const PAGES = {
   inbox: { title: 'Inbox', render: pageInbox },
+  calendar: { title: 'Calendar', render: pageCalendar },
   'mail-settings': { title: 'Inbox settings', render: pageMailSettings },
   status: { title: 'Status', render: pageStatus },
   connections: { title: 'Connections', render: pageConnections },
@@ -340,6 +341,11 @@ const inboxHelpers = () => ({ h, api, toast, busy, confirmDialog, when, banner, 
 async function pageInbox(root, params) {
   const mod = await import('/assets/inbox.js');
   return mod.mountInbox(root, params, inboxHelpers());
+}
+
+async function pageCalendar(root, params) {
+  const mod = await import('/assets/calendar.js');
+  return mod.mountCalendar(root, params, inboxHelpers());
 }
 
 // ---------------------------------------------------------------- Workflows (ES module, loaded on demand)
