@@ -2,6 +2,7 @@
 // snippets, label colours, image senders, muted conversations and the keyboard shortcuts.
 
 import { BINDINGS, displayKeys } from './inbox-keys.js';
+import { nodes } from './inbox-dom.js';
 import { BUILTIN_VARIABLES } from './inbox-snippets.js';
 
 const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
@@ -488,7 +489,7 @@ export async function mountMailSettings(root, params, ui) {
     h('div', { class: 'table-wrap' }, h('table', null, h('thead', null, h('tr', null, h('th', { scope: 'col', text: 'Action' }), h('th', { scope: 'col', text: 'Keys' }))), h('tbody', null, BINDINGS.map((b) => h('tr', null, h('td', { text: b.label }), h('td', null, h('kbd', { text: displayKeys(b.keys, isMac) }))))))),
   );
 
-  root.append(
+  root.append(...nodes(
     pageHead('Inbox settings', 'How the Inbox looks and behaves.', h('a', { class: 'btn', href: '#/inbox', text: 'Back to the Inbox' })),
     !mailOk ? banner('warn', 'The inbox is not connected right now.', boot.unavailable) : null,
     tabsCard,
@@ -501,7 +502,7 @@ export async function mountMailSettings(root, params, ui) {
     colorsCard,
     privacyCard,
     keysCard,
-  );
+  ));
   const section = params.get('section');
   if (section) {
     requestAnimationFrame(() => {
