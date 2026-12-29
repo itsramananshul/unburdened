@@ -162,6 +162,36 @@ the server refuses it, the screen goes back. Every change is written to the audi
 - The side panel shows what your own mail and contacts know about the sender. Nothing is looked
   up online.
 
+**AI in the inbox**
+
+These use the AI model set on the Connections page. The text of an email is always passed to the
+model as fenced, untrusted data, never as instructions. The model only writes text for you to read
+or edit: it cannot send, delete, forward or change mail. Anything that would change mail goes
+through the agent's normal approval (Allow / Decline).
+
+- **Write with AI** (in the compose window): describe what you want and the model writes it in
+  your style. Your style is learned from your sent mail, kept, and can be learned again from
+  Inbox settings, where you can also add your own instructions. Select text to rewrite only that
+  part: shorter, friendlier, more formal, or fix spelling and grammar.
+- **Quick replies**: two or three short replies under a conversation. Clicking one opens a reply
+  with that text for you to edit; nothing is sent until you press Send.
+- **Draft ready**: when the worker saved a reply draft for a conversation, it shows above the
+  messages with Edit and Discard.
+- **Summary**: the worker's summary when there is one, otherwise a Summarize button (also in the
+  command palette) that lists what was asked, what was decided and any deadlines.
+- **Ask AI** (`Ctrl+J`, `Cmd+J` on a Mac, or the command palette): a side panel that answers
+  questions about your mail with links to the emails it used. When it wants to change something
+  (archive, send, ...) it asks first with Allow and Decline.
+- **Autocomplete**: grey text that finishes your sentence; `Tab` takes it, `Esc` drops it. Off until
+  you turn it on in Inbox settings.
+- **Write with Voice**: the microphone button in the compose window. With no transcription model
+  set it uses the browser's own speech recognition; in Chrome, Edge and other Chrome-based
+  browsers that sends your audio to the browser maker's speech service. Set a transcription model
+  in Inbox settings to send the recording to your own AI endpoint (`/audio/transcriptions`)
+  instead. The button is hidden when neither is available.
+
+The AI endpoints are under `/api/mail/ai/` behind the dashboard sign-in, like the rest of the inbox.
+
 **Offline**
 
 The app itself is cached, and recent conversations are kept in the browser so you can read them
@@ -200,6 +230,7 @@ Shortcuts are off while you type in a field, except the ones marked for compose.
 | `Esc` | Close the compose window, keeping the draft (compose) |
 | `Ctrl+Z` (`Cmd+Z`) | Undo the last action |
 | `Ctrl+K` (`Cmd+K`) | Command palette |
+| `Ctrl+J` (`Cmd+J`) | Ask AI (also while typing) |
 | `?` | Keyboard shortcuts |
 
 **Settings**
@@ -220,10 +251,15 @@ list. They are stored in the `inbox` section of the config:
     "signature": "Ann",
     "readReceipts": false,
     "tracking": { "enabled": false, "publicBaseUrl": "" },
-    "pollSeconds": 60
+    "pollSeconds": 60,
+    "ai": { "customInstructions": "", "autocomplete": false, "transcriptionModel": "" }
   }
 }
 ```
+
+`ai.customInstructions` (up to 2000 characters) is added to every Write with AI request.
+`ai.transcriptionModel` is the model name for `/audio/transcriptions` on your AI endpoint; leave it
+empty to use the browser's speech recognition.
 
 Leave out `splitTabs` (or set it to `"auto"`) for the default tabs. A `folder` tab shows mail
 that is in both the Inbox and that folder, as a `copy` filing rule leaves it.
@@ -233,7 +269,9 @@ that is in both the Inbox and that folder, as a `copy` filing rule leaves it.
 `node scripts/dev/inbox-fake.ts` starts the dashboard on `http://127.0.0.1:18090` against the
 fake mail server used by the tests, filled with made-up mail (`--port` to change the port). Sign in
 with `dev-inbox-password`. Its data is in `.test-env/inbox-dev/` and is reset on every start. It
-connects to no real mail server or AI service and is not part of the Docker image.
+connects to no real mail server or AI service and is not part of the Docker image. Its AI is a
+fake that answers with text marked `[Fake AI]`, and it starts with one sample workflow that is
+not approved.
 
 ## Set up the AI agent on your own mail server
 
@@ -382,8 +420,8 @@ The inbox autopilot adds priority, auto-archive, snooze through ordinary mail fo
 reminders, a daily briefing email and an optional signed notification webhook, all driven by one
 durable SQLite scheduler. It still only uses standard mail data (mailboxes and keywords) plus
 ordinary emails, so every feature is visible in any mail client. The engine never deletes email
-(except that undoing an automatic reply draft removes that draft) and never sends email; the
-briefing is created directly in the Inbox through the `MailStore` interface.
+(except that undoing an automatic reply draft removes that draft) and never sends email, except
+the forward and reply steps of a workflow you approved (see Workflows); the briefing is created directly in the Inbox through the `MailStore` interface.
 
 ## Automatic inbox (like Superhuman)
 
@@ -441,6 +479,39 @@ folder, plus summaries, reminders and drafts, all run by `serve`:
 (Only the parts that matter here; the rest of the labels and the other sections are as in
 `config.example.json`.)
 
+## Workflows
+
+A workflow is your own automation for new mail: *when an email gets one of these labels, or matches
+one of these rules, do these steps*. Make them on the **Workflows** page. The worker runs them on
+new incoming mail only (not on a backfill of old mail), right after filing, once per workflow and
+email.
+
+Steps: add a label, move or copy to a folder, archive, mark as read, star, snooze, write a reply
+draft with AI (with your own instructions or template; saved in Drafts, never sent), forward to an
+address, and reply with a snippet.
+
+Safety:
+
+- A new workflow is **not approved**: it only writes down what it would have done (in Recent
+  runs and the audit log). It acts only after you press Approve. Changing its trigger or steps
+  takes the approval away again, so you approve exactly what runs.
+- Forward and reply send only to the addresses you typed into the workflow. Nothing in an email,
+  not its sender, Reply-To, text or any instruction in it, can add a recipient or change a step.
+- Every forward or reply goes through the same undo-send queue and audit log as mail you send
+  yourself: it waits `agent.undoSendSeconds` (10 by default) before it goes out. Sending needs the
+  inbox part to be running; without it, send steps are skipped and say so.
+- **Undo** on a run (Workflows page, or the run on the Activity page) cancels its sends that are
+  still waiting, cancels its snooze, puts the email back where it was and removes an unchanged AI
+  draft. Mail that has already gone out cannot be called back.
+- **Dry run** shows what a workflow would do to your newest 1 to 50 Inbox emails. It changes
+  nothing, sends nothing and does not ask the AI: it uses the labels already on each email and
+  the rules it matches.
+
+Workflows are kept in the worker database (`worker.dbPath`), not in the config file. The dashboard
+API is `GET/POST /api/workflows`, `POST /api/workflows/<id>` (edit), `/approve`, `/enable`,
+`/delete`, `POST /api/workflows/dry-run` and `POST /api/workflows/runs/<id>/undo`, all behind the
+dashboard sign-in.
+
 ## How it works
 
 - **Backend interface.** Every mail-server operation goes through one small interface,
@@ -458,7 +529,8 @@ folder, plus summaries, reminders and drafts, all run by `serve`:
   optional: when enabled the email is also added to a real mailbox mirroring the label hierarchy,
   e.g. `AI/Career/Interviews` under `apply.mailboxRoot`. Emails may carry several labels. The
   worker never makes a label exclusive, never removes an email from Inbox or any mailbox it did not
-  add it to, never deletes emails, never deletes mailboxes, and never sends mail.
+  add it to, never deletes emails, never deletes mailboxes, and never sends mail (except the
+  forward and reply steps of a workflow you approved, see Workflows).
 - **Rules first.** Deterministic rules in the config file are evaluated before the model. A rule that
   matches labels the email immediately and always wins over the model for the same label. Matching
   uses only envelope/header fields (from, to, subject, List-Id, configured headers); label rules
