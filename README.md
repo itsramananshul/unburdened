@@ -273,6 +273,77 @@ connects to no real mail server or AI service and is not part of the Docker imag
 fake that answers with text marked `[Fake AI]`, and it starts with one sample workflow that is
 not approved.
 
+## Calendar
+
+Open **Calendar** in the menu. It shows the calendars on your mail server (JMAP for Calendars,
+for example Stalwart), behind the same sign-in as the inbox. If the server has no calendars, the
+page says so and nothing else changes.
+
+- **Views**: day, week and month, with **Today** and back/forward buttons. Times are in your time
+  zone (`timezone` in the config). All-day events stay on their dates in every time zone;
+  repeating events are expanded by the server side of Unburdened, also across daylight-saving
+  changes. A red line marks the current time.
+- **Calendars**: each has its colour; untick one to hide it (remembered in this browser).
+- **Events**: click an empty slot, press `c` or use **New event**. Fields: title, start and end,
+  all day, repeat (every day, weekday, week, two weeks, month or year), calendar, reminder,
+  location, guests and description. Open an event to edit it, delete it (only your own events, after
+  a confirm; for a repeating event, this time or every time) or send invitations. Edits change the
+  whole series.
+- **Invitations go out only when you press "Send invites"** (or "Save and send invites"). They are
+  normal emails with an `invite.ics` attachment and wait in the undo-send window like any message.
+  Deleting an event can tell the guests it is cancelled, if you tick that box.
+- **Invitations you receive**: an email with a calendar file shows a card above the message with
+  the title, time, organizer and anything it overlaps. **Accept**, **Maybe** or **Decline** adds or
+  updates the event in your calendar and sends one reply to the organizer, through the undo window.
+- **Instant Event**: in an open conversation press `Shift+E`, use the toolbar button (in the
+  More menu when space is short) or the command palette. The AI reads the conversation (fenced as
+  untrusted text) and fills in an event form: title, date and time, length, location and guests.
+  Guests can only be people already in the conversation. Nothing is saved until you press
+  **Save**, and nobody is invited until you send invites.
+- **Share availability**: in the compose window, **Share availability…** inserts your next free
+  times as plain text, inside your working hours, keeping a buffer around other events, with an
+  optional meeting link.
+- **Find a time**: enter guests and a meeting length to see common free times. Guests whose
+  free/busy your mail server has (other accounts on it) are checked; everyone else is shown as
+  unknown.
+- **Meeting links**: your own links (Zoom, Meet, Teams or any `https://` address) and, if you turn
+  it on, a new Jitsi room for each meeting (`<server>/<random 20 letters and digits>`). One click
+  adds the link to the event's location (or description) or to the Share availability text.
+- **Today** strip: the day's events above the folders in the inbox's left column.
+- **AI**: Ask AI and the agent tools can list and create events (`list_events`, `create_event`).
+  Creating one still follows the agent's approval policy; once allowed it shows up in the calendar.
+
+Keys on the Calendar page: `t` today, `d`/`w`/`m` day, week or month, `j`/`k` or the left and right
+arrows to move, up and down arrows to step through events, `Enter` to open one, `c` for a new
+event, `g i` for the inbox and `?` for the list. In the inbox, `g c` opens the Calendar.
+
+Settings (Inbox settings → Calendar, stored as `inbox.calendar`):
+
+```json
+{
+  "inbox": {
+    "calendar": {
+      "workDays": [1, 2, 3, 4, 5],
+      "workStart": "09:00",
+      "workEnd": "17:00",
+      "meetingMinutes": 30,
+      "bufferMinutes": 10,
+      "daysAhead": 5,
+      "maxSlots": 6,
+      "meetingLinks": [{ "name": "Zoom", "url": "https://zoom.us/j/1234567890" }],
+      "jitsi": { "enabled": false, "serverUrl": "https://meet.jit.si" }
+    }
+  }
+}
+```
+
+`workDays` are ISO weekdays (1 is Monday). Times are in your `timezone`.
+
+**Privacy**: free/busy comes only from your own mail server (your events and the accounts it
+hosts). Nothing is looked up anywhere else. A Jitsi link is made up in Unburdened; nothing is sent
+to the Jitsi server until someone opens the link. Instant Event sends the conversation to the AI
+model set up for the agent, like the other AI features.
+
 ## Set up the AI agent on your own mail server
 
 The agent takes plain-English requests ("find emails from Sam about the invoice", "summarize this
@@ -784,6 +855,14 @@ send later (local and on the server, across a restart, and cancelled), drafts, u
 snooze, Instant Intro, Quick Quote, read receipts and the tracking image. `test/inbox-units.test.ts`
 covers the search parser, the keyboard map (no key used twice), the offline queue (never sends),
 snippets and the HTML cleaner.
+`test/calendar-api.test.ts` covers the calendar against the fake mail server: sign-in and the Origin
+check on every calendar endpoint, creating, editing and deleting events, a weekly event across a
+daylight-saving change, all-day events in other time zones, invitations sent only after "Send
+invites", accepting an invitation (one reply to the organizer, through undo send), Instant Event
+(nothing saved, no outsiders added, nothing sent, even when the email tries to), Share availability
+(working hours, buffer, busy events), Find time, Jitsi links and agent-created events.
+`test/calendar-units.test.ts` covers time zones, repeat rules, JSCalendar and iCalendar, and
+`test/calendar-ui.test.ts` the calendar page helpers, its keys and its wiring.
 
 ## Not built yet
 
