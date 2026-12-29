@@ -38,6 +38,40 @@ rmSync(dir, { recursive: true, force: true });
 mkdirSync(dir, { recursive: true });
 
 const ago = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+const ZONE = 'Europe/Berlin';
+/** Today + n days in ZONE, as YYYY-MM-DD. */
+const dayIn = (n: number) => new Intl.DateTimeFormat('en-CA', { timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(Date.now() + n * 86_400_000));
+const icsUtc = (iso: string) => iso.replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+
+/** Made-up calendars, events (one weekly, one all-day, one with guests) and an invitation. */
+function seedCalendar(s: AgentFakeJmapServer): void {
+  s.addCalendar({ id: 'cal2', name: 'Work', color: '#16a34a' });
+  s.addCalendar({ id: 'cal3', name: 'Holidays', color: '#d97706', readOnly: true });
+  s.addPrincipal({ id: 'p-ann', name: 'Ann Able', email: 'ann@example.test', busy: [{ utcStart: `${dayIn(1)}T09:00:00Z`, utcEnd: `${dayIn(1)}T11:00:00Z` }] });
+  const ev = (title: string, day: number, start: string, minutes: number, extra: Record<string, unknown> = {}, calendarId = 'cal1') =>
+    s.addEvent({ title, calendarId, js: { start: `${dayIn(day)}T${start}:00`, timeZone: ZONE, duration: `PT${Math.floor(minutes / 60) ? `${Math.floor(minutes / 60)}H` : ''}${minutes % 60 ? `${minutes % 60}M` : ''}`, ...extra } });
+  const owner = { '@type': 'Participant', email: s.username, sendTo: { imip: `mailto:${s.username}` }, roles: { owner: true, attendee: true }, participationStatus: 'accepted' };
+  ev('Team standup', -7, '09:30', 15, { recurrenceRules: [{ '@type': 'RecurrenceRule', frequency: 'weekly', byDay: ['mo', 'tu', 'we', 'th', 'fr'].map((d) => ({ '@type': 'NDay', day: d })) }], replyTo: { imip: `mailto:${s.username}` }, participants: { o: owner } }, 'cal2');
+  ev('Design review', 0, '11:00', 60, { locations: { l1: { '@type': 'Location', name: 'Room 2' } }, replyTo: { imip: `mailto:${s.username}` }, participants: { o: owner, a: { '@type': 'Participant', name: 'Ann Able', email: 'ann@example.test', sendTo: { imip: 'mailto:ann@example.test' }, roles: { attendee: true }, participationStatus: 'accepted' }, b: { '@type': 'Participant', name: 'Bo Baker', email: 'bo@example.test', sendTo: { imip: 'mailto:bo@example.test' }, roles: { attendee: true }, participationStatus: 'needs-action' } } }, 'cal2');
+  ev('Lunch', 0, '12:30', 45);
+  ev('Overlapping call', 0, '11:30', 30, {}, 'cal2');
+  ev('Dentist', 2, '16:00', 30, { description: 'Made-up appointment.' });
+  ev('Late call', 3, '18:00', 60);
+  s.addEvent({ title: 'Sample holiday', calendarId: 'cal3', js: { start: `${dayIn(4)}T00:00:00`, duration: 'P1D', showWithoutTime: true } });
+  s.addEvent({ title: 'Conference (made up)', js: { start: `${dayIn(8)}T00:00:00`, duration: 'P3D', showWithoutTime: true } });
+  const start = new Date(`${dayIn(1)}T13:00:00Z`).toISOString();
+  const end = new Date(`${dayIn(1)}T13:30:00Z`).toISOString();
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Sample//EN', 'METHOD:REQUEST', 'BEGIN:VEVENT', 'UID:dev-invite-1@sample.example', 'DTSTAMP:20270101T000000Z', `DTSTART:${icsUtc(start)}`, `DTEND:${icsUtc(end)}`, 'SUMMARY:Chat about the sample role', 'LOCATION:https://meet.example/sample', 'SEQUENCE:0', 'ORGANIZER;CN=Recruiting at Sample Co:mailto:jobs@sample.example', `ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${s.username}`, 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+  s.addEmail({
+    subject: 'Invitation: Chat about the sample role',
+    from: { name: 'Recruiting at Sample Co', email: 'jobs@sample.example' },
+    to: [s.username],
+    text: 'You are invited to a made-up chat. The invitation is attached.',
+    messageId: '<dev-invite-1@sample.example>',
+    attachments: [{ name: 'invite.ics', type: 'text/calendar', content: ics }],
+    receivedAt: ago(1),
+  });
+}
 
 function seed(s: AgentFakeJmapServer): void {
   const receipts = s.addMailbox('Receipts');
@@ -135,6 +169,9 @@ function fakeAi(ctx: FakeRespondContext): FakeTurnSpec {
     if (last.role === 'tool') return '[Fake AI] I would archive "Project kickoff" for you. Allow or decline it below.';
     return `[Fake AI] This dev server has no real model. You asked: "${lastUser.slice(0, 120)}". Type "demo action" to see an action that waits for your OK.`;
   }
+  if (text.includes('You propose one calendar event')) {
+    return JSON.stringify({ title: '[Fake AI] Kickoff planning', date: dayIn(3), start: '10:00', durationMinutes: 45, allDay: false, location: '', description: '[Fake AI] Proposed from the conversation; check it.', attendees: ['ann@example.test', 'bo@example.test'] });
+  }
   if (text.includes('messages the owner sent')) return '- [Fake AI] Short, friendly sentences\n- [Fake AI] Signs off with "Cheers"';
   if (text.includes('Suggest 3 different short replies')) return JSON.stringify(['[Fake AI] Sounds good, thanks!', '[Fake AI] Let me check and get back to you.', '[Fake AI] Can we talk tomorrow?']);
   if (text.includes('Summarize it as JSON')) return JSON.stringify({ asked: ['[Fake AI] A made-up request from the thread'], decisions: ['[Fake AI] A made-up decision'], deadlines: ['[Fake AI] Friday (made up)'] });
@@ -151,6 +188,7 @@ const password = randomBytes(18).toString('base64url');
 const server = new AgentFakeJmapServer({ username: 'owner@example.test', password, mdn: true, maxDelayedSend: 7 * 86_400 });
 await server.start();
 seed(server);
+seedCalendar(server);
 // Something "sent" for the style guide, and a reply draft the worker "wrote" for Project kickoff.
 server.addEmail({ mailboxId: server.sentId, subject: 'Lunch', from: { email: 'owner@example.test' }, to: [{ email: 'bo@example.test' }], text: 'Hey Bo, lunch Tuesday? Cheers, O.', keywords: ['$seen'] });
 const devDraftId = server.addEmail({
@@ -165,9 +203,11 @@ const devDraftId = server.addEmail({
 
 const raw = agentRawConfig(server, dir);
 raw.worker.enabled = false;
+raw.timezone = ZONE;
 raw.snooze = { enabled: true };
 raw.inbox = {
   ai: { autocomplete: true },
+  calendar: { meetingLinks: [{ name: 'Zoom', url: 'https://zoom.example/j/123' }], jitsi: { enabled: true } },
   splitTabs: [
     { id: 'inbox', name: 'Inbox', type: 'other' },
     { id: 'needs-reply', name: 'Needs Reply', type: 'label', label: 'needs-reply' },
