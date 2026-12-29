@@ -5,7 +5,7 @@
 // Log lines go to `log` (stderr in the CLI). They never contain secret values: the worker and
 // agent only log env variable names, and every line kept for the dashboard is also redacted.
 
-import type { AppConfig, EnvMap } from '../config.ts';
+import { configWarnings, type AppConfig, type EnvMap } from '../config.ts';
 import { closeMailStore } from '../backends/index.ts';
 import { createRuntimeFromConfig, type AgentRuntime } from '../agent/runtime.ts';
 import { AgentProviderError } from '../agent/errors.ts';
@@ -227,8 +227,11 @@ export class Supervisor {
 
   private loadConfig(): void {
     this.configState = readRawConfig(this.configPath);
-    if (this.configState.raw) this.validation = validateRawConfig(this.configState.raw, this.configPath);
+    if (this.configState.raw) this.validation = validateRawConfig(this.configState.raw, this.configPath, this.env());
     else this.validation = this.configState.readError ? { ok: false, errors: [this.configState.readError] } : null;
+    if (this.validation?.ok) {
+      for (const w of configWarnings(this.validation.config)) this.opts.log(`warning: ${this.redact(w)}\n`);
+    }
   }
 
   private async startAll(): Promise<void> {

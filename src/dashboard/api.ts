@@ -5,6 +5,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { BULWARK_URL_ENV } from '../config.ts';
 import { closeMailStore } from '../backends/index.ts';
 import { JmapClient } from '../backends/jmap/client.ts';
 import { OpenAiProvider } from '../classify/provider.ts';
@@ -188,6 +189,11 @@ export class DashboardApi {
       ownerEmail: str(raw.autoDrafts?.from) || str(raw.briefing?.to),
       timezone: str(raw.timezone) || 'UTC',
       secretsAvailable: this.sup.secrets !== null,
+      bulwark: {
+        enabled: this.sup.config?.bulwark.enabled ?? false,
+        url: this.sup.config?.bulwark.url ?? '',
+        fromEnv: isSetInEnv(this.sup.baseEnv, BULWARK_URL_ENV),
+      },
     };
   }
 
@@ -231,7 +237,7 @@ export class DashboardApi {
       raw.autoDrafts = isObj(raw.autoDrafts) ? { ...raw.autoDrafts, from: f.ownerEmail } : { enabled: false, from: f.ownerEmail };
     }
 
-    const v = validateRawConfig(raw, this.sup.configPath);
+    const v = validateRawConfig(raw, this.sup.configPath, this.sup.env());
     const fieldFor: [RegExp, string][] = [
       [/^jmap\.baseUrl/, 'mailUrl'],
       [/^ai\.baseUrl/, 'aiBaseUrl'],
@@ -389,7 +395,7 @@ export class DashboardApi {
         raw[key] = { ...(isObj(raw[key]) ? raw[key] : {}), ...value };
       }
     }
-    const v = validateRawConfig(raw, this.sup.configPath);
+    const v = validateRawConfig(raw, this.sup.configPath, this.sup.env());
     if (!v.ok) {
       const setup = !this.sup.configState.exists || !str(raw.jmap?.baseUrl);
       throw new ApiError(400, setup ? 'Connect your mail server and AI on the Connections page first.' : 'The settings were not saved.', {

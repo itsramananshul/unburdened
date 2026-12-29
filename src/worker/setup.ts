@@ -1,7 +1,7 @@
 // Wires a WorkerContext from config + environment. Secrets are read only from the
 // environment variables named in the config and are never returned in errors or logs.
 
-import type { AppConfig, EnvMap } from '../config.ts';
+import { withBulwarkEnv, type AppConfig, type EnvMap } from '../config.ts';
 import { createProvider } from '../classify/provider.ts';
 import { createMailStore } from '../backends/index.ts';
 import { Store } from '../store/store.ts';
@@ -17,15 +17,19 @@ export interface BuildContextOptions {
 }
 
 export function buildContext(config: AppConfig, env: EnvMap, opts: BuildContextOptions = {}): WorkerContext {
+  const effectiveConfig = withBulwarkEnv(config, env, (message) => {
+    if (opts.onWarn) opts.onWarn(message);
+    else console.warn(`warning: ${message}`);
+  });
   // Validate AI settings and read secrets before opening any resources.
-  const provider = createProvider(config.ai, env);
-  const mail = createMailStore(config, env, {
+  const provider = createProvider(effectiveConfig.ai, env);
+  const mail = createMailStore(effectiveConfig, env, {
     ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
     ...(opts.onWarn ? { onWarn: opts.onWarn } : {}),
   });
-  const store = new Store(config.worker.dbPath);
+  const store = new Store(effectiveConfig.worker.dbPath);
   return createWorkerContext({
-    config,
+    config: effectiveConfig,
     mail,
     store,
     provider,

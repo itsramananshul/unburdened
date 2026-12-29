@@ -5,7 +5,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
-import { ConfigError, parseConfig, type AppConfig } from '../config.ts';
+import { ConfigError, parseConfig, type AppConfig, type EnvMap } from '../config.ts';
 
 export type RawConfig = Record<string, any>;
 
@@ -35,9 +35,9 @@ export function readRawConfig(path: string): RawConfigState {
 
 export type Validation = { ok: true; config: AppConfig } | { ok: false; errors: string[] };
 
-export function validateRawConfig(raw: RawConfig, configPath: string): Validation {
+export function validateRawConfig(raw: RawConfig, configPath: string, env?: EnvMap): Validation {
   try {
-    return { ok: true, config: parseConfig(structuredClone(raw), { configPath }) };
+    return { ok: true, config: parseConfig(structuredClone(raw), { configPath, ...(env ? { env } : {}) }) };
   } catch (err) {
     if (err instanceof ConfigError) return { ok: false, errors: err.errors };
     return { ok: false, errors: [(err as Error).message] };

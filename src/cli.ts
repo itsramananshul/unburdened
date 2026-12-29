@@ -130,7 +130,7 @@ function parseFlags(args: string[], bools: string[] = [], valued: string[] = [])
 }
 
 function loadValidated(configPath: string, io: CliIO): AppConfig {
-  const config = loadConfigFile(configPath);
+  const config = loadConfigFile(configPath, { env: io.env });
   for (const w of configWarnings(config)) io.stderr(`warning: ${w}\n`);
   return config;
 }
@@ -154,7 +154,7 @@ function openStore(config: AppConfig): Store {
 // ---------- check-config ----------
 
 function cmdCheckConfig(configPath: string, io: CliIO): number {
-  const config = loadConfigFile(configPath); // ConfigError is handled by runCli
+  const config = loadConfigFile(configPath, { env: io.env }); // ConfigError is handled by runCli
   let ok = true;
   for (const w of configWarnings(config)) io.stderr(`warning: ${w}\n`);
   io.stdout(`Config: ${config.configPath}\n`);

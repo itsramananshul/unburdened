@@ -31,7 +31,7 @@ function configPathFromArgs(argv: string[]): string {
 
 async function main(): Promise<void> {
   const configPath = configPathFromArgs(process.argv.slice(2));
-  const config = loadConfigFile(configPath);
+  const config = loadConfigFile(configPath, { env: process.env });
   for (const w of configWarnings(config)) process.stderr.write(`warning: ${w}\n`);
   const mcpRaw = (config as unknown as { mcp?: Record<string, unknown> }).mcp;
   const host = typeof mcpRaw?.host === 'string' ? mcpRaw.host : MCP_DEFAULT_HOST;

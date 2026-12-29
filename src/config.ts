@@ -15,6 +15,9 @@ import { ConfigError } from './config-error.ts';
 export const DEFAULT_API_KEY_ENV = 'UNBURDENED_API_KEY';
 export const DEFAULT_FAKE_MODEL = 'fake-model';
 export const KEYWORD_MAX_LENGTH = 128;
+export const BULWARK_URL_ENV = 'UNBURDENED_BULWARK_URL';
+export const BULWARK_USERNAME_ENV = 'UNBURDENED_BULWARK_USERNAME';
+export const BULWARK_SERVER_URL_ENV = 'UNBURDENED_BULWARK_SERVER_URL';
 
 export type EnvMap = Record<string, string | undefined>;
 
@@ -581,6 +584,83 @@ function parseRuleMatch(errors: string[], where: string, v: unknown, allowBody =
 export interface ParseConfigOptions {
   configPath?: string;
   baseDir?: string;
+  /** Environment map for the optional UNBURDENED_BULWARK_* overrides. */
+  env?: EnvMap;
+}
+
+function checkBulwarkUrl(where: string, value: string): { ok: true; url: string } | { ok: false; error: string } {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return { ok: false, error: `${where} must use https or http` };
+    if (parsed.username || parsed.password) return { ok: false, error: `${where} must not contain credentials` };
+    return { ok: true, url: value.replace(/\/+$/, '') };
+  } catch {
+    return { ok: false, error: `${where} must be a valid URL` };
+  }
+}
+
+function envSetting(env: EnvMap, name: string): string | null {
+  const v = env[name];
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function bulwarkEnvSignature(env: EnvMap): string | null {
+  const values = [envSetting(env, BULWARK_URL_ENV), envSetting(env, BULWARK_SERVER_URL_ENV), envSetting(env, BULWARK_USERNAME_ENV)];
+  return values.some((v) => v !== null) ? JSON.stringify(values) : null;
+}
+
+function bulwarkFromEnv(base: BulwarkConfig, jmapBaseUrl: string, basicAuth: boolean, env: EnvMap, warn: (message: string) => void): BulwarkConfig {
+  const url = envSetting(env, BULWARK_URL_ENV);
+  const serverUrl = envSetting(env, BULWARK_SERVER_URL_ENV);
+  const username = envSetting(env, BULWARK_USERNAME_ENV);
+  if (url === null && serverUrl === null && username === null) return base;
+  const out: BulwarkConfig = { ...base };
+  if (url !== null) {
+    const checked = checkBulwarkUrl(BULWARK_URL_ENV, url);
+    if (!checked.ok) warn(`${checked.error}; ignoring the environment override`);
+    else if (!basicAuth) warn(`${BULWARK_URL_ENV} needs jmap basic auth: the same login signs in to Bulwark; ignoring the environment override`);
+    else {
+      out.enabled = true;
+      out.url = checked.url;
+    }
+  }
+  if (serverUrl !== null) {
+    const checked = checkBulwarkUrl(BULWARK_SERVER_URL_ENV, serverUrl);
+    if (checked.ok) out.serverUrl = checked.url;
+    else warn(`${checked.error}; ignoring the environment override`);
+  }
+  if (username !== null) out.username = username;
+  if (out.enabled && !out.serverUrl) out.serverUrl = jmapBaseUrl.replace(/\/+$/, '');
+  return out;
+}
+
+const BULWARK_ENV_APPLIED = Symbol('bulwarkEnvApplied');
+
+interface ConfigWithWarnings extends AppConfig {
+  warnings?: string[];
+  [BULWARK_ENV_APPLIED]?: string;
+}
+
+/**
+ * Apply the optional UNBURDENED_BULWARK_URL, _USERNAME and _SERVER_URL environment variables to a
+ * config. A set variable wins over the config file; an invalid URL is warned about and ignored.
+ * Returns the same config when none of the variables is set.
+ */
+export function withBulwarkEnv(config: AppConfig, env: EnvMap, onWarn?: (message: string) => void): AppConfig {
+  const signature = bulwarkEnvSignature(env);
+  if (signature === null) return config;
+  const current = config as ConfigWithWarnings;
+  if (current[BULWARK_ENV_APPLIED] === signature) return config;
+  const warnings: string[] = [];
+  const bulwark = bulwarkFromEnv(config.bulwark, config.jmap.baseUrl, config.jmap.auth.type === 'basic', env, (message) => warnings.push(message));
+  const out: ConfigWithWarnings = { ...config, bulwark };
+  const allWarnings = [...configWarnings(config), ...warnings];
+  if (allWarnings.length > 0) out.warnings = allWarnings;
+  Object.defineProperty(out, BULWARK_ENV_APPLIED, { value: signature, enumerable: false });
+  for (const w of warnings) onWarn?.(w);
+  return out;
 }
 
 /** Parse and validate a raw config object. Throws ConfigError listing every problem found. */
@@ -1767,15 +1847,12 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
       const checkUrl = (where: string, v: unknown): string => {
         const u = expectString(errors, where, v);
         if (u === undefined) return '';
-        try {
-          const parsed = new URL(u);
-          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') errors.push(`${where} must use https or http`);
-          else if (parsed.username || parsed.password) errors.push(`${where} must not contain credentials`);
-          else return u.replace(/\/+$/, '');
-        } catch {
-          errors.push(`${where} must be a valid URL`);
+        const checked = checkBulwarkUrl(where, u);
+        if (!checked.ok) {
+          errors.push(checked.error);
+          return '';
         }
-        return '';
+        return checked.url;
       };
       if (bulwark.enabled) {
         bulwark.url = checkUrl('bulwark.url', b.url);
@@ -1838,7 +1915,7 @@ export function parseConfig(raw: unknown, opts: ParseConfigOptions = {}): AppCon
   };
   if (errors.length > 0) throw new ConfigError(errors);
   (config as AppConfig & { warnings?: string[] }).warnings = warnings;
-  return config;
+  return opts.env === undefined ? config : withBulwarkEnv(config, opts.env);
 }
 
 function parseImap(errors: string[], warnings: string[], raw: unknown, baseDir: string): ImapConfig | null {
@@ -1958,7 +2035,7 @@ function buildLabelIndex(labelsCfg: AppConfig['labels'], mailboxRoot: string, er
 }
 
 /** Load, parse and validate a config file. Throws ConfigError. */
-export function loadConfigFile(path: string): AppConfig {
+export function loadConfigFile(path: string, opts: ParseConfigOptions = {}): AppConfig {
   let text: string;
   try {
     text = readFileSync(path, 'utf8');
@@ -1972,7 +2049,7 @@ export function loadConfigFile(path: string): AppConfig {
     throw new ConfigError([`config file ${path} is not valid JSON: ${(err as Error).message}`]);
   }
   try {
-    return parseConfig(raw, { configPath: path });
+    return parseConfig(raw, { ...opts, configPath: path });
   } catch (err) {
     if (err instanceof ConfigError) throw err;
     throw err;

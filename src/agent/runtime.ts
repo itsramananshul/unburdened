@@ -10,7 +10,7 @@
 
 import { createBulwarkTagSync, type BulwarkTagSync } from '../integrations/bulwark.ts';
 import { randomUUID } from 'node:crypto';
-import type { AppConfig, EnvMap } from '../config.ts';
+import { withBulwarkEnv, type AppConfig, type EnvMap } from '../config.ts';
 import {
   isToolAutoApproved,
   requiresExplicitApproval,
@@ -1180,24 +1180,26 @@ export interface CreateRuntimeOptions {
 
 /** The Bulwark tag sync for a config with an enabled bulwark section and basic JMAP auth. */
 export function bulwarkFromConfig(config: AppConfig, env: EnvMap, fetchImpl?: typeof fetch): BulwarkTagSync | null {
-  const b = config.bulwark;
-  if (!b || !b.enabled || config.jmap.auth.type !== 'basic') return null;
-  const username = b.username || env[config.jmap.auth.userEnv];
-  const password = env[config.jmap.auth.passEnv];
+  const effective = withBulwarkEnv(config, env, (message) => console.warn(`warning: ${message}`));
+  const b = effective.bulwark;
+  if (!b || !b.enabled || effective.jmap.auth.type !== 'basic') return null;
+  const username = b.username || env[effective.jmap.auth.userEnv];
+  const password = env[effective.jmap.auth.passEnv];
   if (!username || !password) return null;
   return createBulwarkTagSync({ url: b.url, serverUrl: b.serverUrl, username, password, ...(fetchImpl ? { fetchImpl } : {}) });
 }
 
 /** Build the runtime from a parsed AppConfig (used by the API and MCP entry points). */
 export function createRuntimeFromConfig(config: AppConfig, opts: CreateRuntimeOptions = {}): AgentRuntime {
-  const agent = opts.agentConfig ?? resolveAgentConfig(config as AppConfigWithAgent);
   const env = opts.env ?? process.env;
+  const effectiveConfig = withBulwarkEnv(config, env, (message) => console.warn(`warning: ${message}`));
+  const agent = opts.agentConfig ?? resolveAgentConfig(effectiveConfig as AppConfigWithAgent);
   const mailOpts = opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {};
-  const mail = opts.mail ?? createJmapAgentMailStore(config, env, mailOpts);
-  const store = new AgentStore(opts.storePath ?? config.worker.dbPath);
+  const mail = opts.mail ?? createJmapAgentMailStore(effectiveConfig, env, mailOpts);
+  const store = new AgentStore(opts.storePath ?? effectiveConfig.worker.dbPath);
   const provider = opts.provider ?? createAgentProvider(agent, env, mailOpts);
   return new AgentRuntime({
-    config,
+    config: effectiveConfig,
     agent,
     mail,
     store,
@@ -1206,6 +1208,6 @@ export function createRuntimeFromConfig(config: AppConfig, opts: CreateRuntimeOp
     ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
     ...(opts.allowPrivateUnsubscribeHosts !== undefined ? { allowPrivateUnsubscribeHosts: opts.allowPrivateUnsubscribeHosts } : {}),
     ...(opts.timers !== undefined ? { timers: opts.timers } : {}),
-    bulwark: opts.bulwark !== undefined ? opts.bulwark : bulwarkFromConfig(config, env, opts.fetchImpl),
+    bulwark: opts.bulwark !== undefined ? opts.bulwark : bulwarkFromConfig(effectiveConfig, env, opts.fetchImpl),
   });
 }

@@ -29,7 +29,7 @@ function configPathFromArgs(argv: string[]): string {
 
 async function main(): Promise<void> {
   const configPath = configPathFromArgs(process.argv.slice(2));
-  const config = loadConfigFile(configPath);
+  const config = loadConfigFile(configPath, { env: process.env });
   for (const w of configWarnings(config)) process.stderr.write(`warning: ${w}\n`);
   const runtime = createRuntimeFromConfig(config, { env: process.env });
   const handle = await startMcpStdio(runtime);

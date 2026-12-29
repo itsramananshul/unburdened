@@ -699,6 +699,9 @@ async function pageConnections(root) {
       { class: 'group', 'aria-labelledby': 'cx-mail' },
       h('div', { class: 'group-head' }, h('h2', { id: 'cx-mail', text: 'Mail server' })),
       h('div', { class: 'form-grid' }, f.mailUrl, f.username, f.password),
+      c.bulwark && c.bulwark.fromEnv && c.bulwark.enabled
+        ? h('p', { class: 'hint', text: `Bulwark tag sync is on (${c.bulwark.url}), set by the container environment.` })
+        : null,
       testButton('Test mail connection', '/api/connections/test-mail', (v) => ({ mailUrl: v.mailUrl, username: v.username, password: v.password })),
     ),
     h(
