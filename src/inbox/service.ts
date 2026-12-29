@@ -509,6 +509,11 @@ export class InboxService {
       capabilities: caps,
       snippets: this.store.listSnippets().map(snippetView),
       imageSenders: this.store.listImageSenders(),
+      ai: {
+        autocomplete: inbox.ai.autocomplete,
+        // Server-side transcription only when a model is set and the provider can do it.
+        transcription: inbox.ai.transcriptionModel !== '' && typeof this.runtime.provider.transcribe === 'function',
+      },
     };
   }
 
@@ -730,7 +735,61 @@ export class InboxService {
       muted: this.store.isMuted(threadId),
       messages,
       contact: other,
+      summary: this.workerSummary(messages.map((m) => m.id)),
+      autoDraft: this.autoDraftFor(threadId, messages, (await this.roleMailbox('drafts'))?.id ?? null),
     };
+  }
+
+  /** The worker's one-line summary of the newest message that has one. */
+  private workerSummary(emailIds: string[]): string | null {
+    try {
+      const store = this.worker();
+      for (let i = emailIds.length - 1; i >= 0; i--) {
+        const s = store.getSummary(emailIds[i])?.summary;
+        if (s) return s;
+      }
+    } catch {
+      /* no worker data yet */
+    }
+    return null;
+  }
+
+  /** The reply draft the worker saved for this thread, while it is still a draft. */
+  private autoDraftFor(threadId: string, messages: Array<{ id: string; keywords: string[]; mailboxIds: string[] }>, draftsId: string | null): { draftId: string } | null {
+    try {
+      const row = this.worker().getAutoDraftByThread(`thread:${threadId}`);
+      if (!row || row.status !== 'created' || !row.draftEmailId) return null;
+      const draft = messages.find((m) => m.id === row.draftEmailId);
+      // Discarding moves a draft to Trash with its $draft keyword, so the folder counts too.
+      if (!draft || !draft.keywords.includes('$draft') || (draftsId !== null && !draft.mailboxIds.includes(draftsId))) return null;
+      return { draftId: row.draftEmailId };
+    } catch {
+      return null;
+    }
+  }
+
+  // ---------- helpers for the AI features ----------
+
+  /** Text of the owner's own recent sent messages (quoted parts removed), newest first. */
+  async sentSamples(limit: number): Promise<string[]> {
+    const sent = await this.roleMailbox('sent');
+    if (!sent) return [];
+    const q = await this.call('Email/query', { filter: { inMailbox: sent.id }, sort: [{ property: 'receivedAt', isAscending: false }], limit: Math.min(limit, 50) });
+    const ids = (Array.isArray(q.ids) ? q.ids : []).map(String);
+    const out: string[] = [];
+    for (const e of await this.fullEmails(ids)) {
+      const main = splitQuoted(this.bodyText(e)).main.trim();
+      if (main.length > 0) out.push(main.slice(0, 1500));
+    }
+    return out;
+  }
+
+  /** Thread and subject for each email id, to link AI citations to the inbox. */
+  async emailRefs(ids: string[]): Promise<Array<{ emailId: string; threadId: string; subject: string }>> {
+    const clean = [...new Set(ids.filter((id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(id)))].slice(0, 20);
+    if (clean.length === 0) return [];
+    const meta = await this.metaFor(clean);
+    return clean.filter((id) => meta.has(id)).map((id) => ({ emailId: id, threadId: meta.get(id)!.threadId, subject: meta.get(id)!.subject }));
   }
 
   /** The sanitized document for one message's HTML (or text) body, for the sandboxed iframe. */

@@ -36,7 +36,23 @@ export interface InboxConfig {
   tracking: InboxTrackingConfig;
   /** How often the inbox checks for new mail when push is not available. */
   pollSeconds: number;
+  ai: InboxAiConfig;
 }
+
+/** The AI helpers in the inbox. They all use the agent's configured model. */
+export interface InboxAiConfig {
+  /** Extra instructions for Write with AI, on top of the style learned from sent mail. */
+  customInstructions: string;
+  /** Ghost-text suggestions while typing in compose. Off by default. */
+  autocomplete: boolean;
+  /**
+   * Model name for the endpoint's OpenAI-compatible /audio/transcriptions (e.g. "whisper-1").
+   * Empty: Write with Voice uses the browser's own speech recognition, where there is one.
+   */
+  transcriptionModel: string;
+}
+
+export const INBOX_MAX_AI_INSTRUCTIONS = 2000;
 
 export const INBOX_DEFAULT_UNDO_SEND_SECONDS = 10;
 export const INBOX_MAX_UNDO_SEND_SECONDS = 120;
@@ -50,6 +66,7 @@ export function defaultInboxConfig(): InboxConfig {
     readReceipts: false,
     tracking: { enabled: false, publicBaseUrl: '' },
     pollSeconds: 20,
+    ai: { customInstructions: '', autocomplete: false, transcriptionModel: '' },
   };
 }
 
@@ -71,7 +88,7 @@ export function parseInboxConfig(raw: unknown, errors: string[], warnings: strin
     return cfg;
   }
   for (const k of Object.keys(raw)) {
-    if (!['splitTabs', 'undoSendSeconds', 'signature', 'readReceipts', 'tracking', 'pollSeconds'].includes(k)) warnings.push(`unknown key inbox.${k} ignored`);
+    if (!['splitTabs', 'undoSendSeconds', 'signature', 'readReceipts', 'tracking', 'pollSeconds', 'ai'].includes(k)) warnings.push(`unknown key inbox.${k} ignored`);
   }
 
   if (raw.splitTabs !== undefined && raw.splitTabs !== null && raw.splitTabs !== 'auto') {
@@ -187,6 +204,28 @@ export function parseInboxConfig(raw: unknown, errors: string[], warnings: strin
       }
       if (enabled && !base) errors.push('inbox.tracking.publicBaseUrl is required to switch the tracking pixel on');
       cfg.tracking = { enabled: enabled && base !== '', publicBaseUrl: base };
+    }
+  }
+  if (raw.ai !== undefined && raw.ai !== null) {
+    const a = raw.ai;
+    if (!isObj(a)) {
+      errors.push('inbox.ai must be an object');
+    } else {
+      for (const k of Object.keys(a)) if (!['customInstructions', 'autocomplete', 'transcriptionModel'].includes(k)) warnings.push(`unknown key inbox.ai.${k} ignored`);
+      if (a.customInstructions !== undefined) {
+        if (typeof a.customInstructions !== 'string') errors.push('inbox.ai.customInstructions must be text');
+        else if (a.customInstructions.length > INBOX_MAX_AI_INSTRUCTIONS) errors.push(`inbox.ai.customInstructions is too long (max ${INBOX_MAX_AI_INSTRUCTIONS} characters)`);
+        else cfg.ai.customInstructions = a.customInstructions.replace(/\r\n/g, '\n');
+      }
+      if (a.autocomplete !== undefined) {
+        if (typeof a.autocomplete !== 'boolean') errors.push('inbox.ai.autocomplete must be true or false');
+        else cfg.ai.autocomplete = a.autocomplete;
+      }
+      if (a.transcriptionModel !== undefined) {
+        const m = typeof a.transcriptionModel === 'string' ? a.transcriptionModel.trim() : null;
+        if (m === null || m.length > 100 || CONTROL_RE.test(m) || /\s/.test(m)) errors.push('inbox.ai.transcriptionModel must be a model name like "whisper-1", or empty');
+        else cfg.ai.transcriptionModel = m;
+      }
     }
   }
   return cfg;

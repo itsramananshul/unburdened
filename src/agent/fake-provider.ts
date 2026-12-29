@@ -67,6 +67,9 @@ export class FakeAgentProvider implements AgentModelProvider {
   turns: FakeTurnSpec[];
   respond: FakeResponder | null;
   delayMs: number;
+  /** What transcribe() returns; each call is recorded in `transcriptions`. */
+  transcript = 'This is a fake transcript.';
+  readonly transcriptions: Array<{ bytes: number; mimeType: string; model: string }> = [];
 
   constructor(opts: FakeAgentProviderOptions = {}) {
     this.model = opts.model ?? 'fake-model';
@@ -118,6 +121,11 @@ export class FakeAgentProvider implements AgentModelProvider {
       throw new AgentProviderError('Fake provider has no more scripted turns', { code: 'invalid' });
     }
     return this.materialize(spec, callIndex);
+  }
+
+  async transcribe(audio: Uint8Array, mimeType: string, model: string): Promise<string> {
+    this.transcriptions.push({ bytes: audio.length, mimeType, model });
+    return this.transcript;
   }
 }
 

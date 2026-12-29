@@ -61,6 +61,11 @@ CREATE TABLE IF NOT EXISTS inbox_opens (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS inbox_opens_token ON inbox_opens(token);
+CREATE TABLE IF NOT EXISTS inbox_ai_cache (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 `;
 
 export interface SnippetRow {
@@ -194,6 +199,23 @@ export class InboxStore {
 
   unmute(threadId: string): boolean {
     return Number(this.stmt('DELETE FROM inbox_mutes WHERE thread_id = ?').run(threadId).changes) > 0;
+  }
+
+  // ---------- AI cache (style guide, Instant Reply suggestions) ----------
+
+  aiCacheGet(key: string): { value: string; createdAt: number } | null {
+    const r = this.stmt('SELECT value, created_at FROM inbox_ai_cache WHERE key = ?').get(key) as { value: string; created_at: number } | undefined;
+    return r ? { value: r.value, createdAt: r.created_at } : null;
+  }
+
+  aiCacheSet(key: string, value: string, now: number): void {
+    this.stmt('INSERT INTO inbox_ai_cache (key, value, created_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, created_at = excluded.created_at').run(key, value, now);
+    // Keep the cache small: Instant Reply rows older than 30 days go.
+    this.stmt("DELETE FROM inbox_ai_cache WHERE key LIKE 'replies:%' AND created_at < ?").run(now - 30 * 86_400_000);
+  }
+
+  aiCacheDelete(key: string): void {
+    this.stmt('DELETE FROM inbox_ai_cache WHERE key = ?').run(key);
   }
 
   isMuted(threadId: string): boolean {

@@ -59,6 +59,11 @@ export interface AgentModelProvider {
   readonly name: string;
   readonly model: string;
   chat(messages: AgentChatMessage[], tools: AgentToolSpec[], opts?: AgentChatOptions): Promise<AgentAssistantTurn>;
+  /**
+   * Speech to text through the same endpoint's OpenAI-compatible /audio/transcriptions, with
+   * `model` (e.g. "whisper-1"). Optional: only offered when the owner sets a transcription model.
+   */
+  transcribe?(audio: Uint8Array, mimeType: string, model: string, opts?: AgentChatOptions): Promise<string>;
 }
 
 export interface OpenAiAgentProviderOptions {
@@ -173,6 +178,40 @@ export class OpenAiAgentProvider implements AgentModelProvider {
       throw new AgentProviderError('AI response has neither content nor tool calls', { status: res.status, code: 'invalid' });
     }
     return { content, toolCalls, model: typeof data?.model === 'string' ? data.model : this.model };
+  }
+
+  async transcribe(audio: Uint8Array, mimeType: string, model: string, opts: AgentChatOptions = {}): Promise<string> {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (this.#apiKey) headers.Authorization = `Bearer ${this.#apiKey}`;
+    const ext = mimeType.includes('ogg') ? 'ogg' : mimeType.includes('mp4') || mimeType.includes('m4a') ? 'm4a' : mimeType.includes('wav') ? 'wav' : mimeType.includes('mpeg') ? 'mp3' : 'webm';
+    const form = new FormData();
+    form.append('file', new Blob([audio], { type: mimeType }), `voice.${ext}`);
+    form.append('model', model);
+    form.append('response_format', 'json');
+    const timeoutMs = opts.timeoutMs !== undefined && opts.timeoutMs > 0 ? Math.min(this.timeoutMs, opts.timeoutMs) : this.timeoutMs;
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.baseUrl}/audio/transcriptions`, { method: 'POST', headers, body: form, signal: timeoutSignal });
+    } catch (err) {
+      const e = err as Error;
+      if (e?.name === 'TimeoutError' || timeoutSignal.aborted || e?.name === 'AbortError') {
+        throw new AgentProviderError(`Transcription timed out after ${timeoutMs}ms`, { code: 'timeout' });
+      }
+      throw new AgentProviderError('Transcription failed: network error', { code: 'network' });
+    }
+    if (!res.ok) {
+      await res.arrayBuffer().catch(() => undefined);
+      throw new AgentProviderError(`Transcription failed: HTTP ${res.status}`, { status: res.status, code: 'http' });
+    }
+    let data: any;
+    try {
+      data = await res.json();
+    } catch {
+      throw new AgentProviderError('Transcription response is not JSON', { status: res.status, code: 'invalid' });
+    }
+    if (typeof data?.text !== 'string') throw new AgentProviderError('Transcription response has no text', { status: res.status, code: 'invalid' });
+    return data.text;
   }
 }
 

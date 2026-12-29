@@ -4,6 +4,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { InboxError, type InboxService } from './service.ts';
+import { InboxAi, MAX_AUDIO_BYTES } from './ai.ts';
 
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
@@ -25,6 +26,17 @@ export interface MailRouteDeps {
   log(line: string): void;
   /** True for the server's own request errors (bad JSON, too large, wrong type). */
   isHttpError(err: unknown): boolean;
+}
+
+/** One AI helper per inbox service (a reload makes a new service). */
+const aiFor = new WeakMap<InboxService, InboxAi>();
+function ai(inbox: InboxService): InboxAi {
+  let a = aiFor.get(inbox);
+  if (!a) {
+    a = new InboxAi(inbox);
+    aiFor.set(inbox, a);
+  }
+  return a;
 }
 
 async function readRaw(req: IncomingMessage, max: number): Promise<Buffer> {
@@ -134,6 +146,32 @@ export async function handleMailRoute(req: IncomingMessage, res: ServerResponse,
         return ok(inbox.setLabelColor(await deps.readJson(req))), true;
       case 'POST /api/mail/images':
         return ok(inbox.setImages(await deps.readJson(req))), true;
+      // AI helpers: all POST, so the server's Origin check applies to every model call.
+      case 'POST /api/mail/ai/write':
+        return ok(await ai(inbox).write(await deps.readJson(req))), true;
+      case 'POST /api/mail/ai/rewrite':
+        return ok(await ai(inbox).rewrite(await deps.readJson(req))), true;
+      case 'POST /api/mail/ai/autocomplete':
+        return ok(await ai(inbox).autocomplete(await deps.readJson(req))), true;
+      case 'POST /api/mail/ai/replies': {
+        const body = await deps.readJson(req);
+        return ok(await ai(inbox).instantReplies(body.threadId, { refresh: body.refresh === true })), true;
+      }
+      case 'POST /api/mail/ai/summarize':
+        return ok(await ai(inbox).summarize((await deps.readJson(req)).threadId)), true;
+      case 'POST /api/mail/ai/style':
+        return ok(await ai(inbox).styleGuide({ refresh: (await deps.readJson(req)).refresh === true })), true;
+      case 'POST /api/mail/ai/ask':
+        return ok(await ai(inbox).ask(await deps.readJson(req))), true;
+      case 'POST /api/mail/ai/transcribe': {
+        const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+        if (!type.startsWith('audio/')) {
+          req.resume();
+          throw new InboxError(415, 'Send the recording as audio.');
+        }
+        const data = await readRaw(req, MAX_AUDIO_BYTES);
+        return ok(await ai(inbox).transcribe(new Uint8Array(data), type)), true;
+      }
       case 'GET /api/mail/events':
         return serveEvents(req, res, inbox, deps), true;
       case 'POST /api/mail/upload': {
@@ -186,6 +224,12 @@ export async function handleMailRoute(req: IncomingMessage, res: ServerResponse,
     if ((m = /^POST \/api\/mail\/draft\/([^/]+)\/discard$/.exec(route))) {
       await deps.readJson(req);
       return ok(await inbox.discardDraft(decodeURIComponent(m[1]))), true;
+    }
+    if ((m = /^GET \/api\/mail\/ai\/conversation\/([^/]+)$/.exec(route))) return ok(await ai(inbox).conversation(decodeURIComponent(m[1]))), true;
+    if ((m = /^POST \/api\/mail\/ai\/actions\/([^/]+)\/(allow|decline)$/.exec(route))) {
+      await deps.readJson(req);
+      const id = decodeURIComponent(m[1]);
+      return ok(m[2] === 'allow' ? await ai(inbox).approve(id) : await ai(inbox).decline(id)), true;
     }
     if ((m = /^POST \/api\/mail\/snippets\/(\d{1,12})$/.exec(route))) return ok(inbox.updateSnippet(m[1], await deps.readJson(req))), true;
     if ((m = /^POST \/api\/mail\/snippets\/(\d{1,12})\/delete$/.exec(route))) {
