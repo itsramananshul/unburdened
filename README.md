@@ -101,8 +101,9 @@ here, not send its own JMAP calls.
 
 **Reading**
 
-- Folders and labels are on the left, with label colours you pick in Inbox settings. Above the
-  list are tabs. By default they are Important and Other when priority is on (otherwise just
+- The menu button at the top left opens the pages, folders and labels, with label colours you
+  pick in Inbox settings. `Ctrl`/`Cmd`+`K` finds everything by name and switches between the light
+  and dark theme. Above the list are tabs. By default they are Important and Other when priority is on (otherwise just
   Inbox), plus one tab per approved `copy` filing folder. You can set your own tabs instead:
   any folder or label.
 - Each row shows the sender, subject, the worker's one-line summary when there is one, labels,
