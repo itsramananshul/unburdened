@@ -4,8 +4,10 @@
 // Speaks real HTTP on 127.0.0.1 with a random port and implements the JMAP subset the agent
 // layer uses: session discovery, Mailbox/get|set (create, update, destroy), Email/query|get|
 // set|import, Thread/get, Identity/get, EmailSubmission/set (with RFC 4865 sendAt when
-// FUTURERELEASE is enabled), Contact/query|get and CalendarEvent/query|get|set.
-// Capabilities (submission, FUTURERELEASE, contacts, calendars) can be switched off to test
+// FUTURERELEASE is enabled), Contact/query|get, Calendar/get, CalendarEvent/query|get|set|parse
+// (JSCalendar events) and Principal/query|get|getAvailability.
+// Capabilities (submission, FUTURERELEASE, contacts, calendars, parse, principals,
+// availability) can be switched off to test
 // the "not supported" paths. Nothing here talks to a real server.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -104,14 +106,23 @@ export interface AgentFakeContact {
   emails: string[];
 }
 
-export interface AgentFakeEvent {
+/** A JSCalendar event as the fake stores it (id, uid, start, timeZone, duration, ...). */
+export type AgentFakeEvent = Record<string, any> & { id: string };
+
+export interface AgentFakeCalendar {
   id: string;
-  title: string;
-  start: string;
-  end: string;
-  description?: string;
-  location?: string;
-  attendees?: string[];
+  name: string;
+  color: string | null;
+  isDefault: boolean;
+  myRights: { mayReadItems: boolean; mayWriteAll: boolean; mayWriteOwn: boolean; mayDelete: boolean; mayRSVP: boolean };
+}
+
+export interface AgentFakePrincipal {
+  id: string;
+  name: string;
+  email: string;
+  /** Busy times served by Principal/getAvailability; null: computed from the account's events. */
+  busy: Array<{ utcStart: string; utcEnd: string }> | null;
 }
 
 export interface AgentFakeSubmission {
@@ -137,6 +148,12 @@ export interface AgentFakeOptions {
   contacts?: boolean;
   /** Default true. */
   calendars?: boolean;
+  /** Default true (with calendars). urn:ietf:params:jmap:calendars:parse, CalendarEvent/parse. */
+  calendarParse?: boolean;
+  /** Default true (with calendars). urn:ietf:params:jmap:principals, Principal/query|get. */
+  principals?: boolean;
+  /** Default true (with principals). urn:ietf:params:jmap:principals:availability. */
+  availability?: boolean;
   maxQueryLimit?: number;
   identities?: AgentFakeIdentityInput[];
   /** Seconds; advertised as submission maxDelayedSend when set. */
@@ -162,6 +179,9 @@ const MAIL = 'urn:ietf:params:jmap:mail';
 const SUBMISSION = 'urn:ietf:params:jmap:submission';
 const CONTACTS = 'urn:ietf:params:jmap:contacts';
 const CALENDARS = 'urn:ietf:params:jmap:calendars';
+const CALENDARS_PARSE = 'urn:ietf:params:jmap:calendars:parse';
+const PRINCIPALS = 'urn:ietf:params:jmap:principals';
+const AVAILABILITY = 'urn:ietf:params:jmap:principals:availability';
 const MDN = 'urn:ietf:params:jmap:mdn';
 
 // RFC 8621 keywords: no control chars/space and none of ( ) { ] % * " \
@@ -248,6 +268,10 @@ export class AgentFakeJmapServer {
   identities: AgentFakeIdentity[] = [];
   contacts: AgentFakeContact[] = [];
   events: AgentFakeEvent[] = [];
+  calendarList: AgentFakeCalendar[] = [];
+  principals: AgentFakePrincipal[] = [];
+  /** Every CalendarEvent/set call, with its sendSchedulingMessages argument. */
+  calendarSets: Array<{ args: Record<string, any>; sendSchedulingMessages: unknown }> = [];
   submissions: AgentFakeSubmission[] = [];
   uploads = new Map<string, string>();
   /** Ids of emails removed with Email/set destroy. */
@@ -260,7 +284,8 @@ export class AgentFakeJmapServer {
   /** Incremented for every Email/set, Mailbox/set, EmailSubmission/set and CalendarEvent/set. */
   mutatingCalls = 0;
 
-  private readonly opts: Required<Omit<AgentFakeOptions, 'identities' | 'maxDelayedSend' | 'mdn' | 'now'>>;
+  private readonly opts: Required<Omit<AgentFakeOptions, 'identities' | 'maxDelayedSend' | 'mdn' | 'now' | 'calendarParse' | 'principals' | 'availability'>>;
+  private readonly calendarOpts: { parse: boolean; principals: boolean; availability: boolean };
   private readonly extra: { maxDelayedSend: number | null; mdn: boolean; now: () => number };
   private server: Server | null = null;
   private emailCounter = 0;
@@ -288,6 +313,10 @@ export class AgentFakeJmapServer {
       maxQueryLimit: opts.maxQueryLimit ?? 500,
     };
     this.extra = { maxDelayedSend: opts.maxDelayedSend ?? null, mdn: opts.mdn ?? false, now: opts.now ?? (() => Date.now()) };
+    const cal = this.opts.calendars;
+    this.calendarOpts = { parse: cal && (opts.calendarParse ?? true), principals: cal && (opts.principals ?? true), availability: cal && (opts.principals ?? true) && (opts.availability ?? true) };
+    this.calendarList.push({ id: 'cal1', name: 'Personal', color: '#3b82f6', isDefault: true, myRights: { mayReadItems: true, mayWriteAll: true, mayWriteOwn: true, mayDelete: true, mayRSVP: true } });
+    this.principals.push({ id: 'p-owner', name: 'Owner Example', email: this.username.toLowerCase(), busy: null });
     const ids = opts.identities ?? [{ id: 'id1', name: 'Owner Example', email: this.username, isDefault: true }];
     for (const i of ids) this.addIdentity(i);
   }
@@ -351,18 +380,47 @@ export class AgentFakeJmapServer {
     return id;
   }
 
-  addEvent(input: { title: string; start: string; end: string; description?: string; location?: string; attendees?: string[] }): string {
+  /**
+   * Add an event. Simple input ({title, start, end} as ISO instants) becomes a JSCalendar event
+   * in UTC; pass `js` for a full JSCalendar object (start LocalDateTime, timeZone, duration,
+   * recurrenceRules, participants, ...).
+   */
+  addEvent(input: { title: string; start?: string; end?: string; description?: string; location?: string; attendees?: string[]; js?: Record<string, any>; calendarId?: string }): string {
     const id = `ev${++this.eventCounter}`;
-    this.events.push({
-      id,
-      title: input.title,
-      start: input.start,
-      end: input.end,
-      ...(input.description !== undefined ? { description: input.description } : {}),
-      ...(input.location !== undefined ? { location: input.location } : {}),
-      ...(input.attendees !== undefined ? { attendees: [...input.attendees] } : {}),
-    });
+    let ev: AgentFakeEvent;
+    if (input.js) {
+      ev = { '@type': 'Event', title: input.title, ...structuredClone(input.js), id };
+    } else {
+      const s = Date.parse(String(input.start));
+      const e = Date.parse(String(input.end));
+      const mins = Math.max(0, Math.round((e - s) / 60_000));
+      ev = {
+        '@type': 'Event',
+        id,
+        title: input.title,
+        start: new Date(s).toISOString().slice(0, 19),
+        timeZone: 'Etc/UTC',
+        duration: `PT${Math.floor(mins / 60) ? `${Math.floor(mins / 60)}H` : ''}${mins % 60 || mins === 0 ? `${mins % 60}M` : ''}`,
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.location !== undefined ? { locations: { l1: { '@type': 'Location', name: input.location } } } : {}),
+        ...(input.attendees !== undefined
+          ? { participants: Object.fromEntries(input.attendees.map((a, i) => [`a${i + 1}`, { '@type': 'Participant', email: a.toLowerCase(), sendTo: { imip: `mailto:${a.toLowerCase()}` }, roles: { attendee: true }, participationStatus: 'needs-action' }])) }
+          : {}),
+      };
+    }
+    ev.uid ??= `fake-uid-${id}`;
+    ev.calendarIds ??= { [input.calendarId ?? 'cal1']: true };
+    this.events.push(ev);
     return id;
+  }
+
+  addCalendar(input: { id: string; name: string; color?: string | null; readOnly?: boolean }): void {
+    const w = !input.readOnly;
+    this.calendarList.push({ id: input.id, name: input.name, color: input.color ?? null, isDefault: false, myRights: { mayReadItems: true, mayWriteAll: w, mayWriteOwn: w, mayDelete: w, mayRSVP: true } });
+  }
+
+  addPrincipal(input: { id: string; name: string; email: string; busy?: Array<{ utcStart: string; utcEnd: string }> }): void {
+    this.principals.push({ id: input.id, name: input.name, email: input.email.toLowerCase(), busy: input.busy ?? [] });
   }
 
   addEmail(input: AgentFakeEmailInput): string {
@@ -609,6 +667,19 @@ export class AgentFakeJmapServer {
       serverCaps[CALENDARS] = {};
       accountCaps[CALENDARS] = {};
       primary[CALENDARS] = this.accountId;
+      if (this.calendarOpts.parse) {
+        serverCaps[CALENDARS_PARSE] = {};
+        accountCaps[CALENDARS_PARSE] = {};
+      }
+      if (this.calendarOpts.principals) {
+        serverCaps[PRINCIPALS] = {};
+        accountCaps[PRINCIPALS] = { currentUserPrincipalId: 'p-owner' };
+        primary[PRINCIPALS] = this.accountId;
+      }
+      if (this.calendarOpts.availability) {
+        serverCaps[AVAILABILITY] = {};
+        accountCaps[AVAILABILITY] = {};
+      }
     }
     if (this.extra.mdn) {
       serverCaps[MDN] = {};
@@ -669,6 +740,16 @@ export class AgentFakeJmapServer {
         return this.calendarEventGet(args);
       case 'CalendarEvent/set':
         return this.calendarEventSet(args);
+      case 'CalendarEvent/parse':
+        return this.calendarEventParse(args);
+      case 'Calendar/get':
+        return this.calendarGet(args);
+      case 'Principal/query':
+        return this.principalQuery(args);
+      case 'Principal/get':
+        return this.principalGet(args);
+      case 'Principal/getAvailability':
+        return this.principalAvailability(args);
       default:
         throw new MethodError('unknownMethod', `fake server does not implement ${method}`);
     }
@@ -1623,22 +1704,56 @@ export class AgentFakeJmapServer {
 
   // ---- calendar ----
 
+  private requireCalendars(): void {
+    if (!this.opts.calendars) throw new MethodError('unknownMethod', 'calendars are disabled on this fake server');
+  }
+
+  private calendarGet(args: Record<string, any>): Record<string, any> {
+    this.requireAccount(args);
+    this.requireCalendars();
+    const ids = Array.isArray(args.ids) ? (args.ids as string[]) : null;
+    const list = this.calendarList.filter((c) => ids === null || ids.includes(c.id)).map((c) => ({ ...c, myRights: { ...c.myRights } }));
+    const notFound = ids ? ids.filter((id) => !this.calendarList.some((c) => c.id === id)) : [];
+    return { accountId: this.accountId, state: '1', list, notFound };
+  }
+
+  /** Instants [start, end) of an event's first instance, by the fake's own zone arithmetic. */
+  private eventSpan(e: AgentFakeEvent): { start: number; end: number } | null {
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/.exec(String(e.start ?? ''));
+    if (!m) return null;
+    const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+    const zone = e.showWithoutTime ? 'UTC' : typeof e.timeZone === 'string' && e.timeZone ? e.timeZone : 'UTC';
+    const start = fakeWallToUtc(wall, zone);
+    const d = /^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(String(e.duration ?? 'PT0S'));
+    const ms = d ? (((Number(d[1] ?? 0) * 7 + Number(d[2] ?? 0)) * 24 + Number(d[3] ?? 0)) * 60 + Number(d[4] ?? 0)) * 60_000 + Number(d[5] ?? 0) * 1000 : 0;
+    return { start, end: start + ms };
+  }
+
   private calendarEventQuery(args: Record<string, any>): Record<string, any> {
     this.requireAccount(args);
-    if (!this.opts.calendars) throw new MethodError('unknownMethod', 'calendars are disabled on this fake server');
+    this.requireCalendars();
     let list = [...this.events];
     const after = typeof args.filter?.after === 'string' ? Date.parse(args.filter.after) : null;
     const before = typeof args.filter?.before === 'string' ? Date.parse(args.filter.before) : null;
-    if (after !== null && !Number.isNaN(after)) list = list.filter((e) => Date.parse(e.end) > after);
-    if (before !== null && !Number.isNaN(before)) list = list.filter((e) => Date.parse(e.start) < before);
-    list.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
-    const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.min(args.limit, 500) : 500;
+    const uid = typeof args.filter?.uid === 'string' ? args.filter.uid : null;
+    if (uid !== null) list = list.filter((e) => e.uid === uid);
+    list = list.filter((e) => {
+      const span = this.eventSpan(e);
+      if (!span) return false;
+      const repeats = Array.isArray(e.recurrenceRules) && e.recurrenceRules.length > 0;
+      // A repeating event may have an instance in any later window (no expansion here).
+      if (after !== null && !Number.isNaN(after) && !repeats && !(span.end > after || (span.end === span.start && span.start >= after))) return false;
+      if (before !== null && !Number.isNaN(before) && !(span.start < before)) return false;
+      return true;
+    });
+    list.sort((a, b) => (this.eventSpan(a)?.start ?? 0) - (this.eventSpan(b)?.start ?? 0));
+    const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.min(args.limit, 1000) : 1000;
     return { accountId: this.accountId, queryState: '1', canCalculateChanges: false, position: 0, ids: list.slice(0, limit).map((e) => e.id), limit, total: list.length };
   }
 
   private calendarEventGet(args: Record<string, any>): Record<string, any> {
     this.requireAccount(args);
-    if (!this.opts.calendars) throw new MethodError('unknownMethod', 'calendars are disabled on this fake server');
+    this.requireCalendars();
     const ids = Array.isArray(args.ids) ? (args.ids as string[]) : [...this.events.map((e) => e.id)];
     const list: Record<string, unknown>[] = [];
     const notFound: string[] = [];
@@ -1648,49 +1763,250 @@ export class AgentFakeJmapServer {
         notFound.push(id);
         continue;
       }
-      list.push({ ...e });
+      list.push(structuredClone(e));
     }
     return { accountId: this.accountId, state: '1', list, notFound };
   }
 
+  /** Checks the JSCalendar shape the real server needs; returns a reason when it would refuse. */
+  private invalidEvent(e: Record<string, any>): string | null {
+    if ('end' in e || 'attendees' in e || 'location' in e) return 'not JSCalendar: use duration, participants and locations';
+    if (typeof e.start !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(e.start)) return 'start must be a LocalDateTime';
+    if (e.duration !== undefined && (typeof e.duration !== 'string' || !/^P(?:\d+W)?(?:\d+D)?(?:T(?:\d+H)?(?:\d+M)?(?:\d+S)?)?$/.test(e.duration))) return 'duration is not valid';
+    if (e.timeZone !== undefined && e.timeZone !== null) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: e.timeZone });
+      } catch {
+        return 'unknown timeZone';
+      }
+    }
+    if (!e.calendarIds || typeof e.calendarIds !== 'object' || Object.keys(e.calendarIds).length === 0) return 'calendarIds is required';
+    for (const id of Object.keys(e.calendarIds)) {
+      const cal = this.calendarList.find((c) => c.id === id);
+      if (!cal) return `unknown calendar ${id}`;
+      if (!cal.myRights.mayWriteAll && !cal.myRights.mayWriteOwn) return `calendar ${id} is read-only`;
+    }
+    return null;
+  }
+
   private calendarEventSet(args: Record<string, any>): Record<string, any> {
     this.requireAccount(args);
-    if (!this.opts.calendars) {
-      throw new MethodError('unknownMethod', 'calendars are disabled on this fake server');
-    }
+    this.requireCalendars();
     this.mutatingCalls++;
+    this.calendarSets.push({ args: structuredClone(args), sendSchedulingMessages: args.sendSchedulingMessages });
     const created: Record<string, unknown> = {};
     const notCreated: Record<string, { type: string; description?: string }> = {};
-    if (args.create !== undefined && typeof args.create === 'object' && args.create !== null) {
+    const updated: Record<string, unknown> = {};
+    const notUpdated: Record<string, { type: string; description?: string }> = {};
+    const destroyed: string[] = [];
+    const notDestroyed: Record<string, { type: string; description?: string }> = {};
+    if (args.create && typeof args.create === 'object') {
       for (const [clientId, spec] of Object.entries(args.create as Record<string, any>)) {
-        if (typeof spec !== 'object' || spec === null || typeof spec.title !== 'string' || spec.title.length === 0) {
-          notCreated[clientId] = { type: 'invalidProperties', description: 'title is required' };
+        if (typeof spec !== 'object' || spec === null) {
+          notCreated[clientId] = { type: 'invalidProperties', description: 'not an object' };
           continue;
         }
-        const startMs = Date.parse(String(spec.start));
-        const endMs = Date.parse(String(spec.end));
-        if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
-          notCreated[clientId] = { type: 'invalidProperties', description: 'invalid start/end' };
+        const why = this.invalidEvent(spec);
+        if (why) {
+          notCreated[clientId] = { type: 'invalidProperties', description: why };
           continue;
         }
         const id = `ev${++this.eventCounter}`;
-        const ev: AgentFakeEvent = {
-          id,
-          title: spec.title,
-          start: new Date(startMs).toISOString(),
-          end: new Date(endMs).toISOString(),
-          ...(typeof spec.description === 'string' ? { description: spec.description } : {}),
-          ...(typeof spec.location === 'string' ? { location: spec.location } : {}),
-          ...(Array.isArray(spec.attendees) ? { attendees: (spec.attendees as unknown[]).map(String) } : {}),
-        };
+        const ev: AgentFakeEvent = { ...structuredClone(spec), id, uid: typeof spec.uid === 'string' ? spec.uid : `fake-uid-${id}` };
         this.events.push(ev);
-        created[clientId] = { ...ev };
+        created[clientId] = { id, uid: ev.uid };
+      }
+    }
+    if (args.update && typeof args.update === 'object') {
+      for (const [id, patch] of Object.entries(args.update as Record<string, any>)) {
+        const i = this.events.findIndex((e) => e.id === id);
+        if (i < 0) {
+          notUpdated[id] = { type: 'notFound' };
+          continue;
+        }
+        const next: Record<string, any> = structuredClone(this.events[i]);
+        for (const [path, value] of Object.entries(patch as Record<string, unknown>)) {
+          const parts = path.split('/').map((p) => p.replace(/~1/g, '/').replace(/~0/g, '~'));
+          let o: Record<string, any> = next;
+          for (const p of parts.slice(0, -1)) {
+            if (!o[p] || typeof o[p] !== 'object') o[p] = {};
+            o = o[p];
+          }
+          const last = parts[parts.length - 1];
+          if (value === null) delete o[last];
+          else o[last] = structuredClone(value);
+        }
+        const why = this.invalidEvent(next);
+        if (why) {
+          notUpdated[id] = { type: 'invalidProperties', description: why };
+          continue;
+        }
+        this.events[i] = next as AgentFakeEvent;
+        updated[id] = null;
+      }
+    }
+    if (Array.isArray(args.destroy)) {
+      for (const id of args.destroy as string[]) {
+        const i = this.events.findIndex((e) => e.id === id);
+        if (i < 0) notDestroyed[id] = { type: 'notFound' };
+        else {
+          this.events.splice(i, 1);
+          destroyed.push(id);
+        }
       }
     }
     return {
       accountId: this.accountId,
+      oldState: '1',
+      newState: '2',
       ...(Object.keys(created).length > 0 ? { created } : {}),
       ...(Object.keys(notCreated).length > 0 ? { notCreated } : {}),
+      ...(Object.keys(updated).length > 0 ? { updated } : {}),
+      ...(Object.keys(notUpdated).length > 0 ? { notUpdated } : {}),
+      ...(destroyed.length > 0 ? { destroyed } : {}),
+      ...(Object.keys(notDestroyed).length > 0 ? { notDestroyed } : {}),
     };
   }
+
+  /** CalendarEvent/parse: a small iCalendar reader of the fake's own (first VEVENT only). */
+  private calendarEventParse(args: Record<string, any>): Record<string, any> {
+    this.requireAccount(args);
+    this.requireCalendars();
+    if (!this.calendarOpts.parse) throw new MethodError('unknownMethod', 'calendars:parse is disabled on this fake server');
+    const parsed: Record<string, unknown> = {};
+    const notParsable: string[] = [];
+    const notFound: string[] = [];
+    for (const blobId of (Array.isArray(args.blobIds) ? args.blobIds : []) as string[]) {
+      const text = this.blobContent(blobId);
+      if (text === null) {
+        notFound.push(blobId);
+        continue;
+      }
+      const ev = fakeParseIcs(text);
+      if (!ev) notParsable.push(blobId);
+      else parsed[blobId] = [ev];
+    }
+    return { accountId: this.accountId, parsed, notParsable, notFound };
+  }
+
+  private requirePrincipals(): void {
+    if (!this.calendarOpts.principals) throw new MethodError('unknownMethod', 'principals are disabled on this fake server');
+  }
+
+  private principalQuery(args: Record<string, any>): Record<string, any> {
+    this.requireAccount(args);
+    this.requirePrincipals();
+    const email = typeof args.filter?.email === 'string' ? args.filter.email.toLowerCase() : null;
+    const ids = this.principals.filter((p) => email === null || p.email === email).map((p) => p.id);
+    return { accountId: this.accountId, queryState: '1', canCalculateChanges: false, position: 0, ids, total: ids.length };
+  }
+
+  private principalGet(args: Record<string, any>): Record<string, any> {
+    this.requireAccount(args);
+    this.requirePrincipals();
+    const ids = Array.isArray(args.ids) ? (args.ids as string[]) : this.principals.map((p) => p.id);
+    const list = this.principals.filter((p) => ids.includes(p.id)).map((p) => ({ id: p.id, type: 'individual', name: p.name, email: p.email }));
+    return { accountId: this.accountId, state: '1', list, notFound: ids.filter((id) => !this.principals.some((p) => p.id === id)) };
+  }
+
+  private principalAvailability(args: Record<string, any>): Record<string, any> {
+    this.requireAccount(args);
+    this.requirePrincipals();
+    if (!this.calendarOpts.availability) throw new MethodError('unknownMethod', 'principals:availability is disabled on this fake server');
+    const p = this.principals.find((x) => x.id === args.id);
+    if (!p) throw new MethodError('notFound', 'unknown principal');
+    const from = Date.parse(String(args.utcStart));
+    const to = Date.parse(String(args.utcEnd));
+    if (Number.isNaN(from) || Number.isNaN(to) || to <= from) throw new MethodError('invalidArguments', 'utcStart/utcEnd');
+    let busy: Array<{ start: number; end: number }>;
+    if (p.busy) busy = p.busy.map((b) => ({ start: Date.parse(b.utcStart), end: Date.parse(b.utcEnd) }));
+    else {
+      // The owner: busy from non-repeating events that are not free or cancelled.
+      busy = this.events
+        .filter((e) => e.freeBusyStatus !== 'free' && e.status !== 'cancelled' && !(Array.isArray(e.recurrenceRules) && e.recurrenceRules.length))
+        .map((e) => this.eventSpan(e))
+        .filter((s): s is { start: number; end: number } => s !== null);
+    }
+    const list = busy
+      .filter((b) => b.end > from && b.start < to)
+      .map((b) => ({ utcStart: new Date(b.start).toISOString().replace(/\.\d+Z$/, 'Z'), utcEnd: new Date(b.end).toISOString().replace(/\.\d+Z$/, 'Z'), busyStatus: 'confirmed' }));
+    return { list };
+  }
+}
+
+/** Wall-clock ms (as if UTC) in `zone` to the real instant, by the offset at that moment. */
+function fakeWallToUtc(wall: number, zone: string): number {
+  if (zone === 'UTC' || zone === 'Etc/UTC') return wall;
+  const offsetAt = (ms: number) => {
+    const p = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(ms));
+    const g = (t: string) => Number(p.find((x) => x.type === t)?.value);
+    return Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second')) - ms;
+  };
+  const first = wall - offsetAt(wall);
+  return wall - offsetAt(first);
+}
+
+/** The fake's own iCalendar reader: enough for invitation tests (UTC, TZID or DATE times). */
+function fakeParseIcs(text: string): Record<string, any> | null {
+  const lines = text.replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
+  const begin = lines.findIndex((l) => l.trim() === 'BEGIN:VEVENT');
+  if (begin < 0) return null;
+  const end = lines.findIndex((l, i) => i > begin && l.trim() === 'END:VEVENT');
+  const props = lines.slice(begin + 1, end < 0 ? undefined : end).map((l) => {
+    const i = l.indexOf(':');
+    const head = l.slice(0, i).split(';');
+    const params: Record<string, string> = {};
+    for (const h of head.slice(1)) {
+      const [k, v] = h.split('=');
+      params[k.toUpperCase()] = (v ?? '').replace(/^"|"$/g, '');
+    }
+    return { name: head[0].toUpperCase(), params, value: l.slice(i + 1) };
+  });
+  const get = (n: string) => props.find((p) => p.name === n);
+  const unesc = (v: string) => v.replace(/\\n/gi, '\n').replace(/\\([,;\\])/g, '$1');
+  const time = (p: { params: Record<string, string>; value: string } | undefined) => {
+    if (!p) return null;
+    const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/.exec(p.value.trim());
+    if (!m) return null;
+    const local = `${m[1]}-${m[2]}-${m[3]}T${m[4] ?? '00'}:${m[5] ?? '00'}:${m[6] ?? '00'}`;
+    const allDay = m[4] === undefined;
+    const zone = allDay ? null : m[7] ? 'Etc/UTC' : p.params.TZID ?? null;
+    return { local, zone, allDay, wall: Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0)) };
+  };
+  const s = time(get('DTSTART'));
+  if (!s) return null;
+  const e = time(get('DTEND'));
+  const ev: Record<string, any> = { '@type': 'Event', uid: get('UID')?.value.trim(), title: unesc(get('SUMMARY')?.value ?? ''), start: s.local, timeZone: s.zone, showWithoutTime: s.allDay };
+  const methodLine = lines.find((l) => /^METHOD:/i.test(l));
+  if (methodLine) ev.method = methodLine.slice(7).trim().toLowerCase();
+  if (e) {
+    const ms = s.allDay ? e.wall - s.wall : fakeWallToUtc(e.wall, e.zone ?? 'UTC') - fakeWallToUtc(s.wall, s.zone ?? 'UTC');
+    const mins = Math.round(ms / 60_000);
+    ev.duration = s.allDay ? `P${Math.round(ms / 86_400_000)}D` : `PT${Math.floor(mins / 60) ? `${Math.floor(mins / 60)}H` : ''}${mins % 60 ? `${mins % 60}M` : ''}` || 'PT0S';
+    if (ev.duration === 'PT') ev.duration = 'PT0S';
+  }
+  const loc = get('LOCATION');
+  if (loc) ev.locations = { l1: { '@type': 'Location', name: unesc(loc.value) } };
+  const desc = get('DESCRIPTION');
+  if (desc) ev.description = unesc(desc.value);
+  const seq = get('SEQUENCE');
+  if (seq) ev.sequence = Number(seq.value);
+  const participants: Record<string, any> = {};
+  const org = get('ORGANIZER');
+  if (org) {
+    const email = org.value.replace(/^mailto:/i, '').toLowerCase();
+    participants.organizer = { '@type': 'Participant', email, sendTo: { imip: `mailto:${email}` }, roles: { owner: true }, ...(org.params.CN ? { name: org.params.CN } : {}) };
+    ev.replyTo = { imip: `mailto:${email}` };
+  }
+  let n = 0;
+  for (const a of props.filter((p) => p.name === 'ATTENDEE')) {
+    const email = a.value.replace(/^mailto:/i, '').toLowerCase();
+    if (participants.organizer?.email === email) {
+      participants.organizer.roles.attendee = true;
+      continue;
+    }
+    participants[`a${++n}`] = { '@type': 'Participant', email, sendTo: { imip: `mailto:${email}` }, roles: { attendee: true }, participationStatus: (a.params.PARTSTAT ?? 'NEEDS-ACTION').toLowerCase(), ...(a.params.CN ? { name: a.params.CN } : {}) };
+  }
+  if (Object.keys(participants).length) ev.participants = participants;
+  return ev;
 }

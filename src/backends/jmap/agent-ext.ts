@@ -41,6 +41,9 @@ import type {
   MailWatcher,
   StateChanges,
 } from '../mail-store.ts';
+import { randomUUID } from 'node:crypto';
+import { eventViews, firstView, locationOf, participantEmail, participantId } from '../../calendar/jscal.ts';
+import { formatDuration, formatLocal, utcToLocalMs } from '../../calendar/time.ts';
 import { JmapClient, JmapMethodError, type JmapAuth } from './client.ts';
 import { headerPropertyName } from './convert.ts';
 import { JmapMailStore, buildJmapAuth } from './store.ts';
@@ -116,17 +119,26 @@ function parseIsoDurationMs(duration: string): number | null {
   return ms > 0 ? ms : null;
 }
 
-/** Map a CalendarEvent/get result (JSCalendar-ish or simple fields) to AgentCalendarEvent. */
-export function calendarEventFromJmap(raw: Record<string, unknown>, fallbackId?: string): AgentCalendarEvent | null {
+/** Map a CalendarEvent/get result (JSCalendar, or simple ISO fields) to AgentCalendarEvent. */
+export function calendarEventFromJmap(raw: Record<string, unknown>, fallbackId?: string, zone = 'UTC'): AgentCalendarEvent | null {
   const id = typeof raw.id === 'string' ? raw.id : fallbackId ?? '';
-  const title = typeof raw.title === 'string' ? raw.title : typeof raw.summary === 'string' ? raw.summary : '';
-  const start = jscalToIso(raw.start);
-  let end = jscalToIso(raw.end);
-  if (start !== null && end === null && typeof raw.duration === 'string') {
-    const ms = parseIsoDurationMs(raw.duration);
-    if (ms !== null) end = new Date(Date.parse(start) + ms).toISOString();
+  if (!id) return null;
+  // Older objects with {utc}/{local}/{value} start and end fields.
+  if (raw.start && typeof raw.start === 'object') {
+    const start = jscalToIso(raw.start);
+    let end = jscalToIso(raw.end);
+    if (start !== null && end === null && typeof raw.duration === 'string') {
+      const ms = parseIsoDurationMs(raw.duration);
+      if (ms !== null) end = new Date(Date.parse(start) + ms).toISOString();
+    }
+    if (start === null || end === null) return null;
+    return agentEventFrom({ ...raw, id }, start, end);
   }
-  if (!id || start === null || end === null) return null;
+  const view = firstView({ ...raw, id }, { emails: new Set(), zone }, new Map());
+  return view ? agentEventFrom({ ...raw, id }, view.start, view.end) : null;
+}
+
+function agentEventFrom(raw: Record<string, unknown>, start: string, end: string): AgentCalendarEvent {
   let attendees: string[] | undefined;
   if (Array.isArray(raw.attendees)) {
     const a = addressStrings(raw.attendees);
@@ -134,21 +146,23 @@ export function calendarEventFromJmap(raw: Record<string, unknown>, fallbackId?:
   } else if (raw.participants && typeof raw.participants === 'object') {
     const a: string[] = [];
     for (const p of Object.values(raw.participants as Record<string, unknown>)) {
-      if (p && typeof p === 'object') {
-        const pe = p as Record<string, unknown>;
-        if (typeof pe.email === 'string' && pe.email.length > 0) a.push(pe.email);
-      }
+      if (!p || typeof p !== 'object') continue;
+      // The organizer is not a guest.
+      if ((p as { roles?: Record<string, unknown> }).roles?.owner === true) continue;
+      const email = participantEmail(p);
+      if (email) a.push(email);
     }
     if (a.length > 0) attendees = a;
   }
+  const location = locationOf(raw);
   return {
-    id,
-    title,
+    id: String(raw.id),
+    title: typeof raw.title === 'string' ? raw.title : typeof raw.summary === 'string' ? raw.summary : '',
     start,
     end,
     allDay: Boolean(raw.allDay ?? raw.showWithoutTime ?? false),
     description: typeof raw.description === 'string' ? raw.description : null,
-    location: typeof raw.location === 'string' ? raw.location : null,
+    location: location || null,
     ...(attendees ? { attendees } : {}),
   };
 }
@@ -156,9 +170,12 @@ export function calendarEventFromJmap(raw: Record<string, unknown>, fallbackId?:
 export class JmapAgentMailStore implements AgentMailStore {
   private readonly base: JmapMailStore;
   private readonly client: JmapClient;
+  /** The owner's timezone, for events with floating or all-day times. */
+  private readonly timeZone: string;
 
-  constructor(opts: { baseUrl: string; auth: JmapAuth; accountId?: string | null; timeoutMs?: number; fetchImpl?: typeof fetch; reconnectMinMs?: number; reconnectMaxMs?: number }) {
+  constructor(opts: { baseUrl: string; auth: JmapAuth; accountId?: string | null; timeoutMs?: number; fetchImpl?: typeof fetch; reconnectMinMs?: number; reconnectMaxMs?: number; timeZone?: string }) {
     this.base = new JmapMailStore(opts);
+    this.timeZone = opts.timeZone ?? 'UTC';
     this.client = new JmapClient({
       baseUrl: opts.baseUrl,
       auth: opts.auth,
@@ -664,12 +681,13 @@ export class JmapAgentMailStore implements AgentMailStore {
     const filter: Record<string, unknown> = {};
     if (range.from) filter.after = range.from;
     if (range.to) filter.before = range.to;
+    const limit = Math.max(1, Math.min(range.limit ?? 50, 500));
     const q = await this.client.call(
       'CalendarEvent/query',
       {
         accountId,
         ...(Object.keys(filter).length > 0 ? { filter } : {}),
-        limit: Math.max(1, Math.min(range.limit ?? 50, 500)),
+        limit: 500,
       },
       [CORE, CALENDARS_CAPABILITY],
     );
@@ -677,31 +695,81 @@ export class JmapAgentMailStore implements AgentMailStore {
     if (ids.length === 0) return [];
     const g = await this.client.call('CalendarEvent/get', { accountId, ids }, [CORE, CALENDARS_CAPABILITY]);
     const list = Array.isArray(g.list) ? (g.list as Array<Record<string, unknown>>) : [];
+    const from = range.from ? Date.parse(range.from) : NaN;
+    const to = range.to ? Date.parse(range.to) : NaN;
     const out: AgentCalendarEvent[] = [];
     for (const raw of list) {
-      const ev = calendarEventFromJmap(raw);
+      const repeats = Array.isArray(raw.recurrenceRules) && raw.recurrenceRules.length > 0;
+      if (repeats && (!Number.isNaN(from) || !Number.isNaN(to)) && typeof raw.id === 'string') {
+        // Each instance of a repeating event inside the asked range.
+        const f = !Number.isNaN(from) ? from : to - 366 * 86_400_000;
+        const t = !Number.isNaN(to) ? to : from + 366 * 86_400_000;
+        for (const v of eventViews(raw, { emails: new Set(), zone: this.timeZone }, new Map(), f, t, limit)) {
+          out.push(agentEventFrom(raw, v.start, v.end));
+        }
+        continue;
+      }
+      const ev = calendarEventFromJmap(raw, undefined, this.timeZone);
       if (ev) out.push(ev);
     }
-    return out.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+    return out.sort((a, b) => Date.parse(a.start) - Date.parse(b.start)).slice(0, limit);
+  }
+
+  /** The default calendar (or the first one), for new events. */
+  private async defaultCalendarId(accountId: string): Promise<string | null> {
+    try {
+      const res = await this.client.call('Calendar/get', { accountId, ids: null }, [CORE, CALENDARS_CAPABILITY]);
+      const list = (Array.isArray(res.list) ? res.list : []) as Array<Record<string, unknown>>;
+      const pick = list.find((c) => c.isDefault === true) ?? list[0];
+      return pick && typeof pick.id === 'string' ? pick.id : null;
+    } catch {
+      return null;
+    }
   }
 
   async createCalendarEvent(input: AgentCreateEventInput): Promise<AgentCalendarEvent> {
     const caps = await this.capabilities();
     if (!caps.calendars) throw new Error('Calendar is not supported by this mail server.');
     const accountId = await this.accountId();
+    const startMs = Date.parse(input.start);
+    const endMs = Date.parse(input.end);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) throw new Error('The event needs a start before its end.');
+    const zone = this.timeZone;
+    // JSCalendar (RFC 8984): local start time in the owner's zone plus a duration.
     const spec: Record<string, unknown> = {
+      '@type': 'Event',
+      uid: `${randomUUID()}@unburdened`,
       title: input.title,
-      start: input.start,
-      end: input.end,
+      start: formatLocal(utcToLocalMs(startMs, zone)),
+      timeZone: zone,
+      duration: formatDuration(endMs - startMs),
+      showWithoutTime: false,
       ...(input.description !== undefined ? { description: input.description } : {}),
-      ...(input.location !== undefined ? { location: input.location } : {}),
-      ...(input.attendees && input.attendees.length > 0 ? { attendees: input.attendees } : {}),
+      ...(input.location ? { locations: { l1: { '@type': 'Location', name: input.location } } } : {}),
     };
-    const args = await this.client.call('CalendarEvent/set', { accountId, create: { ev1: spec } }, [CORE, CALENDARS_CAPABILITY]);
+    if (input.attendees && input.attendees.length > 0) {
+      const ids = await this.listIdentities().catch(() => []);
+      const me = (ids.find((i) => i.isDefault) ?? ids[0])?.email?.toLowerCase() ?? null;
+      const participants: Record<string, unknown> = {};
+      if (me) {
+        participants[participantId(me)] = { '@type': 'Participant', email: me, sendTo: { imip: `mailto:${me}` }, roles: { owner: true, attendee: true }, participationStatus: 'accepted' };
+        spec.replyTo = { imip: `mailto:${me}` };
+      }
+      for (const a of input.attendees) {
+        const email = a.trim().toLowerCase();
+        if (email === me) continue;
+        participants[participantId(email)] = { '@type': 'Participant', email, sendTo: { imip: `mailto:${email}` }, roles: { attendee: true }, participationStatus: 'needs-action', expectReply: true };
+      }
+      spec.participants = participants;
+    }
+    const calendarId = await this.defaultCalendarId(accountId);
+    if (calendarId) spec.calendarIds = { [calendarId]: true };
+    // The agent never sends invitations: the owner does that from the calendar.
+    const args = await this.client.call('CalendarEvent/set', { accountId, create: { ev1: spec }, sendSchedulingMessages: false }, [CORE, CALENDARS_CAPABILITY]);
     const err = setError(args.notCreated, 'ev1', 'CalendarEvent/set');
     if (err) throw err;
     const created = (args.created as Record<string, Record<string, unknown>> | undefined)?.ev1 ?? {};
-    const ev = calendarEventFromJmap({ ...spec, ...created }, typeof created.id === 'string' ? created.id : '');
+    const ev = calendarEventFromJmap({ ...spec, ...created }, typeof created.id === 'string' ? created.id : '', zone);
     if (!ev) throw new Error('CalendarEvent/set did not return the created event');
     return ev;
   }
@@ -717,6 +785,7 @@ export function createJmapAgentMailStore(config: AppConfig, env: EnvMap, opts: {
     timeoutMs: config.jmap.requestTimeoutMs,
     reconnectMinMs: config.jmap.reconnectMinMs,
     reconnectMaxMs: config.jmap.reconnectMaxMs,
+    timeZone: config.timezone,
     ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
   });
 }
