@@ -50,6 +50,7 @@ const TYPES: Record<string, string> = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json',
+  '.woff2': 'font/woff2',
 };
 
 export interface DashboardOptions {
@@ -82,7 +83,7 @@ class HttpError extends Error {
 
 function loadStatic(dir: string): Map<string, { body: Buffer; type: string }> {
   const files = new Map<string, { body: Buffer; type: string }>();
-  for (const name of readdirSync(dir)) {
+  for (const name of [...readdirSync(dir), ...readdirSync(join(dir, 'fonts')).map((f) => `fonts/${f}`)]) {
     const type = TYPES[extname(name)];
     if (!type) continue;
     files.set(name, { body: readFileSync(join(dir, name)), type });
@@ -178,8 +179,9 @@ export async function startDashboard(opts: DashboardOptions): Promise<DashboardH
     }
     if (path.startsWith('/assets/') && isRead) {
       const name = path.slice('/assets/'.length);
-      if (!/^[a-z0-9-]+\.[a-z]+$/.test(name) || name.endsWith('.html')) return sendJson(res, 404, { error: 'Not found.' });
-      return serveFile(res, name);
+      if (!/^(fonts\/)?[a-z0-9-]+\.[a-z0-9]+$/.test(name) || name.endsWith('.html')) return sendJson(res, 404, { error: 'Not found.' });
+      // The font is large and does not change with a release, so the browser may keep it.
+      return serveFile(res, name, name.endsWith('.woff2') ? { 'Cache-Control': 'public, max-age=2592000' } : {});
     }
     if (path === '/favicon.ico' && isRead) return serveFile(res, 'favicon.svg');
     // The inbox's service worker must be served from the root to control the app page.

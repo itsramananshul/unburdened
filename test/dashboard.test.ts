@@ -161,6 +161,10 @@ test('dashboard: without a session only /healthz, the sign-in page and its asset
   for (const asset of ['app.css', 'login.js', 'favicon.svg']) {
     assert.equal((await client.req('GET', `/assets/${asset}`)).status, 200, asset);
   }
+  const font = await client.req('GET', '/assets/fonts/inter-variable.woff2');
+  assert.equal(font.status, 200);
+  assert.equal(font.headers.get('content-type'), 'font/woff2');
+  assert.equal((await client.req('GET', '/assets/fonts/nope.woff2')).status, 404);
   assert.equal((await client.req('GET', '/assets/app.html')).status, 404, 'pages are not served as assets');
   const traversal = await client.req('GET', '/assets/../server.ts');
   assert.ok(traversal.status === 401 || traversal.status === 404, `path traversal refused (${traversal.status})`);

@@ -1,0 +1,139 @@
+/* Unburdened design tokens. Every page loads this file first, then app.css. See docs/design.md.
+
+   Colour   Each token holds its light and dark value in one place: light-dark(light, dark). The
+            theme follows the system; <html data-theme="light|dark"> (theme.js) overrides it.
+     surfaces  --bg (page) --surface (cards, panels) --surface-2 (wells, hover) --raised (dialogs,
+               compose, menus) --list-bg (the conversation list)
+     text      --text --muted (secondary) --faint (counts, dates, hints: still AA as text)
+     lines     --line (hairline) --line-strong (input borders) --decor (icons and dots, not text)
+     accent    --accent (filled buttons) --accent-hover --accent-text (text on it)
+               --accent-ink (accent-coloured text, links) --accent-soft (tint)
+               --select (selected tab, focus bar) --select-soft (selected row) --focus (focus ring)
+     status    --ok --warn --bad, each with a -soft background
+     tints     --tint-pink ... --tint-green: set --tint on a .label-pill
+   Type     --fs-tiny 11, --fs-small 12.5, --fs-ui 13.5, --fs-body 14.5, --fs-read 15.5, --fs-tab 17,
+            --fs-title 20, --fs-page 26, --fs-display 46 (px at the default text size)
+   Weight   --w-body 460, --w-medium 540 (emphasis, headings), --w-strong 600 (buttons)
+   Space    --s-1 4, --s-2 8, --s-3 12, --s-4 16, --s-5 24, --s-6 32, --s-7 48, --s-8 64
+   Radius   --r-xs 4 (pills, key caps) --r-sm 6 (menu rows) --r-md 8 (buttons, inputs)
+            --r-lg 12 (cards) --r-xl 16 (dialogs, compose)
+   Shadow   --shadow-1 (cards) --shadow-2 (menus, toasts) --shadow-3 (dialogs, compose)
+   Motion   --t-fast 120ms, --t 160ms, --ease. Hover and focus only. */
+
+@font-face {
+  font-family: "Inter Variable";
+  src: url("/assets/fonts/inter-variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+
+  /* surfaces: in the dark theme, nearer surfaces are lighter */
+  --bg: light-dark(#fafaf8, #1b1b1f);
+  --list-bg: light-dark(#ffffff, #1b1b1f);
+  --surface: light-dark(#ffffff, #222227);
+  --surface-2: light-dark(#f4f3f0, #2b2b31);
+  --raised: light-dark(#ffffff, #2a2a30);
+  --hover: light-dark(rgb(41 40 39 / 0.045), rgb(255 255 255 / 0.06));
+
+  /* text and lines */
+  --text: light-dark(#292827, rgb(255 255 255 / 0.9));
+  --muted: light-dark(#5f5c59, rgb(255 255 255 / 0.68));
+  --faint: light-dark(#716e6b, rgb(255 255 255 / 0.56));
+  --decor: light-dark(#9a9794, rgb(255 255 255 / 0.36));
+  --line: light-dark(#e8e4dd, rgb(255 255 255 / 0.09));
+  --line-strong: light-dark(#d3cec6, rgb(255 255 255 / 0.19));
+
+  /* accent */
+  --accent: light-dark(#6e4fbf, #6a45cc);
+  --accent-hover: light-dark(#5d40a8, #7a56da);
+  --accent-text: #ffffff;
+  --accent-ink: light-dark(#5f42ab, #b7a4f5);
+  --accent-soft: light-dark(rgb(110 79 191 / 0.08), rgb(150 120 245 / 0.16));
+  --select: light-dark(#5264cf, #9fb0ff);
+  --select-soft: light-dark(rgb(98 92 200 / 0.065), rgb(150 150 255 / 0.1));
+  --focus: light-dark(#5264cf, #9fb0ff);
+
+  /* status */
+  --ok: light-dark(#2c6e49, #7cc79b);
+  --ok-soft: light-dark(rgb(44 110 73 / 0.1), rgb(124 199 155 / 0.14));
+  --warn: light-dark(#845400, #e2b25a);
+  --warn-soft: light-dark(rgb(200 140 20 / 0.13), rgb(226 178 90 / 0.14));
+  --bad: light-dark(#b3362c, #f2948a);
+  --bad-soft: light-dark(rgb(179 54 44 / 0.08), rgb(242 148 138 / 0.14));
+
+  /* label tints (the strong colour; .label-pill makes the pastel and the text from it) */
+  --tint-pink: #d6418f;
+  --tint-salmon: #dd5b3c;
+  --tint-teal: #1f8f94;
+  --tint-violet: #7a52d1;
+  --tint-blue: #3578c8;
+  --tint-amber: #b07a10;
+  --tint-green: #3a8a50;
+
+  /* type */
+  --font: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --fs-tiny: 0.6875rem;
+  --fs-small: 0.78125rem;
+  --fs-ui: 0.84375rem;
+  --fs-body: 0.90625rem;
+  --fs-read: 0.96875rem;
+  --fs-tab: 1.0625rem;
+  --fs-title: 1.25rem;
+  --fs-page: 1.625rem;
+  --fs-display: 2.875rem;
+  --w-body: 460;
+  --w-medium: 540;
+  --w-strong: 600;
+
+  /* space */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+  --s-8: 64px;
+
+  /* shape */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --shade: light-dark(rgb(50 40 70 / 0.05), rgb(0 0 0 / 0.24));
+  --shade-deep: light-dark(rgb(50 40 70 / 0.13), rgb(0 0 0 / 0.42));
+  --edge: light-dark(rgb(50 40 30 / 0.08), rgb(255 255 255 / 0.07));
+  --shadow-1: 0 0 0 1px var(--edge), 0 1px 2px var(--shade);
+  --shadow-2: 0 0 0 1px var(--edge), 0 2px 6px var(--shade), 0 8px 24px var(--shade-deep);
+  --shadow-3: 0 0 0 1px var(--edge), 0 4px 12px var(--shade), 0 24px 64px var(--shade-deep);
+  --backdrop: light-dark(rgb(40 36 50 / 0.22), rgb(0 0 0 / 0.5));
+
+  /* the calm sky behind inbox zero and the sign-in page */
+  --sky:
+    radial-gradient(90% 80% at 12% 8%, light-dark(#cfc3fb, #3a2f6b) 0%, transparent 62%),
+    radial-gradient(80% 90% at 88% 4%, light-dark(#b5dcfa, #1f4468) 0%, transparent 60%),
+    radial-gradient(90% 70% at 78% 92%, light-dark(#fbd3e4, #57304f) 0%, transparent 62%),
+    radial-gradient(80% 70% at 18% 96%, light-dark(#d5e4fd, #263560) 0%, transparent 64%),
+    linear-gradient(light-dark(#eae6fc, #232138), light-dark(#f6eaf5, #2a2436));
+
+  /* motion */
+  --t-fast: 120ms;
+  --t: 160ms;
+  --ease: cubic-bezier(0.2, 0, 0.1, 1);
+
+  /* shell */
+  --bar-h: 64px;
+  --gutter: 56px;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+@media (max-width: 860px) {
+  :root { --bar-h: 56px; --gutter: 16px; }
+}
