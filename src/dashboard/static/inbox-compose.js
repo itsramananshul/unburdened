@@ -5,6 +5,7 @@
 // stays here, marked as not sent.
 
 import { customVariables, fillSnippet, matchSnippets } from './inbox-snippets.js';
+import { composeAi } from './inbox-ai.js';
 
 const EMAIL_RE = /^[^\s@<>(),;:"[\]]+@[^\s@<>(),;:"[\]]+\.[^\s@<>(),;:"[\]]+$/;
 const AUTOSAVE_MS = 4000;
@@ -108,7 +109,8 @@ function laterChoices(now = new Date()) {
 }
 
 /**
- * Open a compose window. opts: { mode, emailId, quote, draftId, defaults }.
+ * Open a compose window. opts: { mode, emailId, quote, draftId, defaults, prefill, threadId }.
+ * prefill: text put above the quoted message (an Instant Reply suggestion).
  * ctx: { ui, boot, isMac, notify, onSent, onClosed, online(), snippetsPicker }.
  */
 export async function openCompose(opts, ctx) {
@@ -129,6 +131,7 @@ export async function openCompose(opts, ctx) {
   } else {
     data = { mode: 'new', to: opts.to || [], cc: [], bcc: [], subject: '', text: sig, attachments: [] };
   }
+  if (opts.prefill) data = { ...data, text: `${opts.prefill}${(data.text || '').startsWith('\n\n') ? '' : '\n\n'}${data.text || ''}` };
 
   const state = {
     mode: data.mode || 'new',
@@ -401,6 +404,48 @@ export async function openCompose(opts, ctx) {
   );
   makeEditor(data.text || '');
 
+  // ---- AI (Write with AI, rewrite, voice, autocomplete) ----
+  const putCaretAtStart = () => {
+    const sel = window.getSelection();
+    const r = document.createRange();
+    r.setStart(editor, 0);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  };
+  const aiTools = composeAi({
+    h,
+    api,
+    boot,
+    mode: state.mode,
+    threadId: opts.threadId || null,
+    subject: () => subject.value,
+    bodyText: () => bodyText(),
+    editor: () => editor,
+    changed: () => changed(),
+    selectedText: () => {
+      if (!state.rich) return editor.value.slice(editor.selectionStart, editor.selectionEnd);
+      const sel = window.getSelection();
+      return sel && sel.rangeCount && !sel.isCollapsed && editor.contains(sel.anchorNode) ? sel.toString() : '';
+    },
+    setBodyText: (text) => {
+      if (state.rich) editor.innerHTML = textToEditorHtml(text);
+      else editor.value = text;
+      editor.focus();
+    },
+    insertText: (text) => {
+      editor.focus();
+      if (!state.rich) {
+        editor.setRangeText(text, editor.selectionStart, editor.selectionEnd, 'end');
+        return;
+      }
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount || !editor.contains(sel.anchorNode)) putCaretAtStart();
+      // insertText keeps Ctrl+Z working (insertHTML would add inline styles the CSP blocks).
+      document.execCommand('insertText', false, text);
+    },
+  });
+
   // ---- snippets (";" trigger) ----
   let snip = null; // { menu, items, active, query, start }
   const closeSnip = () => {
@@ -501,11 +546,13 @@ export async function openCompose(opts, ctx) {
   root.insertSnippet = (s) => insertSnippet(s, null);
   function onEditorInput() {
     changed();
+    aiTools.onInput();
     const q = caretQuery();
     if (q && (boot.snippets || []).length) showSnip(q);
     else closeSnip();
   }
   function onEditorKey(e) {
+    if (!snip && aiTools.onKey(e)) return;
     if (!snip) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
@@ -614,6 +661,7 @@ export async function openCompose(opts, ctx) {
       h('div', { class: 'row' }, ccToggle),
       h('div', { class: 'cfield' }, h('label', { for: subject.id, text: 'Subject' }), subject),
       tools,
+      aiTools.bar,
       editor,
       attList,
       errorEl,
@@ -710,6 +758,7 @@ export async function openCompose(opts, ctx) {
     closeSnip();
     if (keep && state.dirty) await saveDraft();
     state.closed = true;
+    aiTools.destroy();
     root.remove();
     ctx.onClosed && ctx.onClosed();
   }
@@ -725,6 +774,7 @@ export async function openCompose(opts, ctx) {
     state.dirty = false;
     state.closed = true;
     closeSnip();
+    aiTools.destroy();
     root.remove();
     ctx.notify('Draft discarded (moved to Trash).');
     ctx.onClosed && ctx.onClosed();
@@ -782,6 +832,7 @@ export async function openCompose(opts, ctx) {
       state.dirty = false;
       state.closed = true;
       closeSnip();
+      aiTools.destroy();
       root.remove();
       ctx.onSent(res, snap);
     } catch (err) {

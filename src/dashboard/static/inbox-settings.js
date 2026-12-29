@@ -140,6 +140,66 @@ export async function mountMailSettings(root, params, ui) {
     );
   })();
 
+  // ---------- AI ----------
+  const aiCard = (() => {
+    const a = raw.ai || {};
+    let autocomplete = a.autocomplete === true;
+    const instructions = field({
+      label: 'Your instructions for Write with AI',
+      hint: 'Optional. For example: "Keep it short. Sign off with Best, Sam." Added on top of the style learned from your sent mail.',
+      input: h('textarea', { rows: 3, maxlength: 2000, text: a.customInstructions || '' }),
+    });
+    const model = field({
+      label: 'Transcription model',
+      hint: 'Optional, e.g. whisper-1. When set, Write with Voice records in the browser and sends the audio to your AI endpoint (/audio/transcriptions) to turn it into text. Leave empty to use the browser’s own speech recognition where there is one: in Chrome and Edge that audio goes to the browser maker’s speech service.',
+      input: textInput({ value: a.transcriptionModel || '', autocomplete: 'off', spellcheck: 'false', placeholder: 'whisper-1' }),
+    });
+    const btn = h('button', {
+      type: 'button',
+      class: 'btn primary',
+      text: 'Save',
+      onclick: (e) => {
+        const m = model.input.value.trim();
+        if (/\s/.test(m)) {
+          model.setError('A model name has no spaces.');
+          model.input.focus();
+          return;
+        }
+        model.setError('');
+        void save({ inbox: { ai: { customInstructions: instructions.input.value, autocomplete, transcriptionModel: m } } }, e.currentTarget, 'AI settings saved.');
+      },
+    });
+    const styleOut = h('pre', { class: 'ai-style', hidden: true });
+    const styleBtn = h('button', {
+      type: 'button',
+      class: 'btn',
+      text: 'Learn my style again from sent mail',
+      onclick: (e) =>
+        void busy(e.currentTarget, async () => {
+          try {
+            const res = await api('POST', '/api/mail/ai/style', { refresh: true });
+            styleOut.hidden = false;
+            styleOut.textContent = res.guide ? `${res.guide}\n\n(from ${res.samples} sent messages)` : 'No sent mail to learn from yet.';
+          } catch (err) {
+            toast(err.message, 'bad');
+          }
+        }),
+    });
+    return card(
+      'ai',
+      'AI',
+      'Write with AI, Instant Reply, summaries and Ask AI use the AI model set up for the agent. Email text is sent to that model; nothing is sent as mail unless you send it.',
+      instructions,
+      switchControl('Suggest the next words while I type', autocomplete, (v) => (autocomplete = v), 'Grey suggestion text in compose. Tab accepts, Escape dismisses. Each pause sends the text before the cursor to the AI.'),
+      model,
+      h('div', { class: 'row' }, btn),
+      h('h3', { text: 'Your writing style' }),
+      h('p', { class: 'muted', text: 'Write with AI learns how you write from a sample of your recent sent mail and keeps it until you refresh it.' }),
+      h('div', { class: 'row' }, mailOk ? styleBtn : null),
+      styleOut,
+    );
+  })();
+
   // ---------- read status ----------
   const readCard = (() => {
     const tr = raw.tracking || {};
@@ -433,6 +493,7 @@ export async function mountMailSettings(root, params, ui) {
     !mailOk ? banner('warn', 'The inbox is not connected right now.', boot.unavailable) : null,
     tabsCard,
     sendingCard,
+    aiCard,
     snoozeCard,
     readCard,
     scheduledCard,

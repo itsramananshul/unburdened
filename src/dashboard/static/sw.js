@@ -11,6 +11,7 @@ const SHELL = [
   '/assets/app.js',
   '/assets/inbox.css',
   '/assets/inbox.js',
+  '/assets/inbox-ai.js',
   '/assets/inbox-compose.js',
   '/assets/inbox-dom.js',
   '/assets/inbox-keys.js',

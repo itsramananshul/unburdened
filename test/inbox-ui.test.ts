@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { buttonName, nodes, overflowPlan } from '../src/dashboard/static/inbox-dom.js';
+import { REWRITES, reasonText, splitOwnText, voiceMode } from '../src/dashboard/static/inbox-ai.js';
+import { BINDINGS, findDuplicates } from '../src/dashboard/static/inbox-keys.js';
 
 const staticDir = fileURLToPath(new URL('../src/dashboard/static/', import.meta.url));
 const read = (name: string) => readFileSync(staticDir + name, 'utf8').replace(/\r\n/g, '\n');
@@ -171,4 +173,40 @@ test('Send button: the shortcut is a small hint next to the label', () => {
 
 test('the service worker precaches the new inbox helper module', () => {
   assert.match(read('sw.js'), /'\/assets\/inbox-dom\.js'/);
+});
+
+// ---------------------------------------------------------------- AI in the page
+
+test('rewrite without a selection only touches the owner\'s own text', () => {
+  const body = 'Thanks Ann, Monday works.\n\n-- \nOwner\n\nOn Mon, 1 Jan 2026, Ann wrote:\n> Can we meet?';
+  const { own, rest } = splitOwnText(body);
+  assert.equal(own, 'Thanks Ann, Monday works.\n');
+  assert.ok(rest.startsWith('\n-- \nOwner'));
+  assert.deepEqual(splitOwnText('Just text'), { own: 'Just text', rest: '' });
+  const fwd = splitOwnText('FYI\n---------- Forwarded message ---------\nFrom: x');
+  assert.equal(fwd.own, 'FYI');
+  assert.deepEqual(REWRITES.map((r) => r.style), ['shorter', 'friendlier', 'formal', 'grammar']);
+});
+
+test('Write with Voice: server transcription when set up, else browser speech, else no button', () => {
+  const rec = { MediaRecorder: class {}, navigator: { mediaDevices: { getUserMedia() {} } } };
+  assert.equal(voiceMode(rec, true), 'server');
+  assert.equal(voiceMode({ ...rec, webkitSpeechRecognition: class {} }, false), 'browser');
+  assert.equal(voiceMode({ ...rec }, false), null, 'no speech recognition and no server model: hidden');
+  assert.equal(voiceMode({ SpeechRecognition: class {}, navigator: {} }, true), 'browser', 'cannot record: falls back to the browser');
+  const src = read('inbox-ai.js');
+  assert.match(src, /In Chrome and Edge the audio is sent to the browser maker's speech service/);
+});
+
+test('the AI page code never calls the send endpoints, and Ask AI uses Allow/Decline', () => {
+  const src = read('inbox-ai.js');
+  assert.doesNotMatch(src, /\/api\/mail\/send\b/);
+  assert.doesNotMatch(src, /\/api\/mail\/action\b/);
+  assert.match(src, /\/api\/mail\/ai\/actions\/\$\{encodeURIComponent\(a\.id\)\}\/\$\{verb\}/);
+  assert.match(src, /role: 'log'/);
+  assert.equal(reasonText('not_requested_by_user'), 'You did not ask for this in your message.');
+  assert.equal(reasonText('some_new_code'), 'some new code');
+  assert.ok(BINDINGS.some((b) => b.keys === 'mod+j' && b.action === 'ask-ai'));
+  assert.deepEqual(findDuplicates(BINDINGS), []);
+  assert.match(read('sw.js'), /'\/assets\/inbox-ai\.js'/);
 });

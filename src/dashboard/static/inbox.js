@@ -8,6 +8,7 @@ import { enqueue, replayPlan, requestFor } from './inbox-queue.js';
 import { matchSnippets } from './inbox-snippets.js';
 import { openCompose } from './inbox-compose.js';
 import { buttonName, nodes, overflowPlan } from './inbox-dom.js';
+import { askPanel, threadAi } from './inbox-ai.js';
 
 const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
 const QUEUE_KEY = 'ub-inbox-queue';
@@ -952,7 +953,27 @@ export async function mountInbox(root, params, ui) {
         : null,
     );
     const msgs = thread.messages.map((m, i) => messageView(m, i === thread.messages.length - 1 || !m.keywords.includes('$seen')));
-    const main = h('div', { class: 'ib-thread-main' }, head, msgs);
+    const lastIncoming = [...thread.messages].reverse().find((m) => !m.keywords.includes('$draft')) || last;
+    state.threadAi = thread.offline
+      ? null
+      : threadAi({
+          h,
+          api,
+          thread,
+          online: () => state.online,
+          reply: (text) => compose({ mode: 'reply', emailId: lastIncoming.id, prefill: text }),
+          editDraft: (draftId) => compose({ draftId }),
+          discardDraft: async (draftId) => {
+            try {
+              await api('POST', `/api/mail/draft/${encodeURIComponent(draftId)}/discard`, {});
+              notify('Draft discarded (moved to Trash).');
+              if (state.thread && state.thread.threadId === thread.threadId) await showThread(thread.threadId);
+            } catch (err) {
+              notify(`Could not discard the draft: ${err.message}`, { kind: 'bad' });
+            }
+          },
+        });
+    const main = h('div', { class: 'ib-thread-main' }, head, state.threadAi ? state.threadAi.el : null, msgs);
     const contactEl = h('aside', { class: 'ib-contact', 'aria-label': 'About this contact' });
     const wrap = h('article', { class: `ib-thread${thread.contact ? ' has-contact' : ''}`, 'aria-labelledby': null }, main, thread.contact ? contactEl : null);
     reader.replaceChildren(wrap);
@@ -1520,6 +1541,7 @@ export async function mountInbox(root, params, ui) {
     items.push({ title: 'Show unread only', hint: 'Search', run: () => go({ q: 'is:unread' }) });
     items.push({ title: 'Show starred', hint: 'Search', run: () => go({ q: 'is:starred' }) });
     items.push({ title: 'Show mail with attachments', hint: 'Search', run: () => go({ q: 'has:attachment' }) });
+    if (state.thread && state.threadAi) items.push({ title: 'Summarize this conversation', hint: 'AI', run: () => state.threadAi && state.threadAi.summarize() });
     items.push({ title: 'Inbox settings', hint: 'Settings', run: () => (window.location.hash = '#/mail-settings') });
     items.push({ title: 'Scheduled sends', hint: 'Settings', run: () => (window.location.hash = '#/mail-settings?section=scheduled') });
     items.push({ title: 'Read status and recent opens', hint: 'Settings', run: () => (window.location.hash = '#/mail-settings?section=read-status') });
@@ -1584,6 +1606,8 @@ export async function mountInbox(root, params, ui) {
       notify('Replying needs a connection to load the message. You can still write a new message.', { kind: 'bad' });
       return null;
     }
+    // Replies and forwards from an open thread give Write with AI the conversation.
+    if (!opts.threadId && state.thread && opts.mode && opts.mode !== 'new') opts = { ...opts, threadId: state.thread.threadId };
     try {
       state.compose = await openCompose(opts, {
         ui,
@@ -1685,6 +1709,8 @@ export async function mountInbox(root, params, ui) {
         return searchInput.select();
       case 'palette':
         return palette();
+      case 'ask-ai':
+        return ask.toggle();
       case 'help':
         return help();
       case 'select': {
@@ -1772,6 +1798,9 @@ export async function mountInbox(root, params, ui) {
       if (step === 'mod+k') {
         e.preventDefault();
         palette();
+      } else if (step === 'mod+j') {
+        e.preventDefault();
+        ask.toggle();
       } else if (target === searchInput && step === 'escape') {
         e.preventDefault();
         if (searchInput.value) searchInput.value = '';
@@ -1813,6 +1842,10 @@ export async function mountInbox(root, params, ui) {
     perform(res.binding.action);
   }
   document.addEventListener('keydown', onKeyDown);
+
+  // ---------- Ask AI ----------
+  const ask = askPanel({ h, api, isMac, openThread: (threadId) => go({ thread: threadId }) });
+  document.body.append(ask.el);
 
   // ---------- live updates + offline ----------
   function startLive() {
@@ -1919,6 +1952,8 @@ export async function mountInbox(root, params, ui) {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       resizeObs.disconnect();
+      ask.close();
+      ask.el.remove();
       if (openDialog) openDialog.close();
       if (state.compose && state.compose.isConnected) void state.compose.close(true);
     },

@@ -40,6 +40,7 @@ export const BINDINGS = [
   { keys: 'i', action: 'intro', label: 'Instant Intro (move the introducer to Bcc)', scope: 'thread', group: 'Write' },
   { keys: ';', action: 'snippets', label: 'Insert snippet…', scope: 'global', group: 'Write' },
   { keys: 'mod+enter', action: 'send', label: 'Send', scope: 'compose', group: 'Write' },
+  { keys: 'mod+j', action: 'ask-ai', label: 'Ask AI', scope: 'any', group: 'AI' },
   { keys: 'escape', action: 'close-compose', label: 'Close the compose window (draft is kept)', scope: 'compose', group: 'Write' },
 ];
 
