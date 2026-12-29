@@ -5,6 +5,8 @@
 // switched on together with a public https address of this server, because the pixel has to
 // be fetched by the recipient's mail program.
 
+import { defaultCalendarConfig, parseCalendarConfig, type CalendarConfig } from '../calendar/config.ts';
+
 export type InboxTabType = 'important' | 'other' | 'folder' | 'label';
 
 export interface InboxSplitTab {
@@ -37,6 +39,8 @@ export interface InboxConfig {
   /** How often the inbox checks for new mail when push is not available. */
   pollSeconds: number;
   ai: InboxAiConfig;
+  /** Working hours and meeting links for the calendar. */
+  calendar: CalendarConfig;
 }
 
 /** The AI helpers in the inbox. They all use the agent's configured model. */
@@ -67,6 +71,7 @@ export function defaultInboxConfig(): InboxConfig {
     tracking: { enabled: false, publicBaseUrl: '' },
     pollSeconds: 20,
     ai: { customInstructions: '', autocomplete: false, transcriptionModel: '' },
+    calendar: defaultCalendarConfig(),
   };
 }
 
@@ -88,7 +93,7 @@ export function parseInboxConfig(raw: unknown, errors: string[], warnings: strin
     return cfg;
   }
   for (const k of Object.keys(raw)) {
-    if (!['splitTabs', 'undoSendSeconds', 'signature', 'readReceipts', 'tracking', 'pollSeconds', 'ai'].includes(k)) warnings.push(`unknown key inbox.${k} ignored`);
+    if (!['splitTabs', 'undoSendSeconds', 'signature', 'readReceipts', 'tracking', 'pollSeconds', 'ai', 'calendar'].includes(k)) warnings.push(`unknown key inbox.${k} ignored`);
   }
 
   if (raw.splitTabs !== undefined && raw.splitTabs !== null && raw.splitTabs !== 'auto') {
@@ -228,6 +233,7 @@ export function parseInboxConfig(raw: unknown, errors: string[], warnings: strin
       }
     }
   }
+  cfg.calendar = parseCalendarConfig(raw.calendar, errors, warnings);
   return cfg;
 }
 
