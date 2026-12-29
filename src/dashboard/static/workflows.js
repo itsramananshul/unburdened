@@ -37,6 +37,7 @@ function blankStep(type) {
 }
 
 export async function mountWorkflows(root, u) {
+  root.classList.add('settings');
   const { h, api, toast, busy, confirmDialog, when, banner, pageHead, field, textInput, choiceGroup, pill, setDirty } = u;
   const data = await api('GET', '/api/workflows');
   const opts = data.options;
@@ -56,7 +57,7 @@ export async function mountWorkflows(root, u) {
 
   const reload = async () => {
     setDirty(false);
-    const next = h('div', { class: 'page' });
+    const next = h('div', { class: 'page settings' });
     await mountWorkflows(next, u);
     root.replaceChildren(...next.childNodes);
   };
@@ -220,8 +221,8 @@ export async function mountWorkflows(root, u) {
     editorSlot.replaceChildren(
       h(
         'section',
-        { class: 'card', 'aria-labelledby': 'wf-edit' },
-        h('div', { class: 'card-head' }, h('h2', { id: 'wf-edit', text: existing ? `Edit ${existing.name}` : 'New workflow' })),
+        { class: 'group', 'aria-labelledby': 'wf-edit' },
+        h('div', { class: 'group-head' }, h('h2', { id: 'wf-edit', text: existing ? `Edit ${existing.name}` : 'New workflow' })),
         existing && existing.approved ? h('p', { class: 'hint', text: 'Changing the trigger or the steps takes the approval away, so you approve exactly what runs.' }) : null,
         nameField,
         labelsGroup,
@@ -267,7 +268,7 @@ export async function mountWorkflows(root, u) {
                     ),
                   ),
                 )
-              : h('p', { class: 'empty', text: 'None of these emails would start this workflow.' }),
+              : h('p', { class: 'hint', text: 'None of these emails would start this workflow.' }),
           );
         } catch (err) {
           out.replaceChildren(banner('bad', 'The dry run did not work.', err.message));
@@ -360,9 +361,9 @@ export async function mountWorkflows(root, u) {
   root.append(
     h(
       'section',
-      { class: 'card', 'aria-labelledby': 'wf-list' },
+      { class: 'group', 'aria-labelledby': 'wf-list' },
       h('h2', { id: 'wf-list', text: 'Your workflows' }),
-      data.workflows.length ? list : h('p', { class: 'empty', text: 'No workflows yet. Make one with New workflow.' }),
+      data.workflows.length ? list : h('p', { class: 'hint', text: 'No workflows yet. Make one with New workflow.' }),
     ),
   );
 
@@ -402,11 +403,11 @@ export async function mountWorkflows(root, u) {
   root.append(
     h(
       'section',
-      { class: 'card', 'aria-labelledby': 'wf-runs' },
+      { class: 'group', 'aria-labelledby': 'wf-runs' },
       h('h2', { id: 'wf-runs', text: 'Recent runs' }),
       rows.length
         ? h('div', { class: 'table-wrap' }, h('table', null, h('thead', null, h('tr', null, ['When', 'Workflow', 'Email', 'What happened', ''].map((t, i) => h('th', { scope: 'col', text: t, 'aria-label': i === 4 ? 'Undo' : null })))), h('tbody', null, rows)))
-        : h('p', { class: 'empty', text: 'Nothing yet. Runs show up here when new mail starts a workflow.' }),
+        : h('p', { class: 'hint', text: 'Nothing yet. Runs show up here when new mail starts a workflow.' }),
     ),
   );
   return null;

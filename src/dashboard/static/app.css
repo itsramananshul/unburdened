@@ -334,11 +334,50 @@ td.clip { max-width: 280px; overflow-wrap: anywhere; }
 .cond { display: grid; grid-template-columns: minmax(110px, 160px) minmax(110px, 170px) minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 @media (max-width: 640px) { .cond { grid-template-columns: 1fr 1fr; } .cond > :nth-child(3) { grid-column: 1 / -1; } }
 .quick { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; align-items: end; }
+.quick > .btn { justify-self: start; }
 .editor-row .row-head select.wf-type { width: auto; flex: 1 1 200px; max-width: 320px; }
 .wf-dry { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
 .wf-dry input { width: 8rem; }
 .secret-box { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 12px; border-radius: var(--r-md); background: var(--accent-soft); }
 .secret-box code { flex: 1 1 260px; user-select: all; }
+
+/* ---------- settings pages ---------- (Status, Connections, Sorting, AI features, Workflows,
+   Preview, Activity, Inbox settings) One readable column (~760px), a display-style title and
+   hairline-separated groups instead of boxes. Rows put the label on the left and the control
+   on the right where there is room; buttons keep their own width. */
+.page.settings { max-width: 760px; gap: 0; }
+.page.settings .page-head { padding-bottom: var(--s-5); align-items: end; }
+.page.settings .page-head h1 { font-size: clamp(1.75rem, 1.2vw + 1.35rem, 2.125rem); font-weight: var(--w-medium); letter-spacing: -0.028em; line-height: 1.15; }
+.page.settings .page-head p { margin-top: 8px; max-width: 58ch; font-size: var(--fs-body); }
+.page.settings > .stack, .page.settings > form.stack, .page.settings > form { gap: 0; }
+.page.settings > .banner, .page.settings > div > .banner { margin-bottom: var(--s-4); }
+.page.settings .btn { justify-self: start; }
+.group { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: var(--s-5) 0; border-top: 1px solid var(--line); }
+.group-head { display: flex; align-items: start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.group-head p { color: var(--muted); font-size: var(--fs-ui); margin-top: 3px; max-width: 62ch; }
+.group > .hint, .group > p.hint { color: var(--muted); font-size: var(--fs-small); }
+/* One option: text (label and helper) on the left, the control on the right when it fits. */
+.set-row { display: flex; align-items: center; justify-content: space-between; gap: 8px 24px; flex-wrap: wrap; min-height: 44px; }
+.set-row > .set-text { flex: 1 1 240px; min-width: 0; }
+.set-row .label, .set-row > .set-text > .label { font-weight: var(--w-medium); }
+.set-row .hint { margin-top: 2px; }
+.set-row > .set-control { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
+/* A borderless list row, like one conversation in the Inbox. */
+.rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.rows > li { padding: 12px 0; border-top: 1px solid var(--line); min-width: 0; }
+.rows > li:first-child { border-top: 0; padding-top: 0; }
+/* Editors in a settings page: rows separated by hairlines, no boxes. */
+.page.settings .editor-row { border: 0; border-radius: 0; border-top: 1px solid var(--line); padding: 16px 0 6px; }
+.page.settings .editor-list > .editor-row:first-child, .page.settings .children > .editor-row:first-child { border-top: 0; padding-top: 0; }
+.page.settings .editor-row.is-new { border-top-color: var(--accent); }
+.page.settings .editor-row[data-invalid="true"] { border-top-color: var(--bad); }
+.page.settings .editor-row .children { margin-left: 2px; padding-left: 16px; border-left: 1px solid var(--line); }
+.page.settings .children > .editor-row { padding: 12px 0 4px; }
+.page.settings .editor-row .row-head h3 { font-size: var(--fs-body); font-weight: var(--w-medium); }
+/* A short form on one line: fields keep a readable width and the button stays its own size. */
+.inline-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.inline-form > .field { flex: 1 1 240px; max-width: 360px; }
+.inline-form > .btn { flex: none; }
 
 /* ---------- toasts ---------- */
 .toasts { position: fixed; left: 20px; bottom: calc(20px + env(safe-area-inset-bottom)); z-index: 60; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; max-width: min(460px, calc(100vw - 40px)); }

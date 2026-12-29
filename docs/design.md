@@ -25,7 +25,7 @@ The comment at the top of `tokens.css` lists all of them. The ones you need most
 | Page, card, well, dialog | `--bg` `--surface` `--surface-2` `--raised` |
 | Text: normal, secondary, faint | `--text` `--muted` `--faint` |
 | Icons and dots only, never text | `--decor` |
-| Hairline, input border | `--line` `--line-strong` |
+| Hairline, input border, calendar gridlines | `--line` `--line-strong` `--line-faint` |
 | Filled button and the text on it | `--accent` `--accent-text` |
 | Accent-coloured text, tint | `--accent-ink` `--accent-soft` |
 | Selected tab or row | `--select` `--select-soft` |
@@ -42,6 +42,9 @@ another file.
 ## Classes
 
 - **Page:** `.page` (centred column, the router adds it), `.page-head`, `.grid-2`, `.stack`, `.row`
+- **Settings page:** `.page.settings` (760 px column, display title), `.group` + `.group-head` (hairline-
+  separated section, no box), `.set-row` with `.set-text` and `.set-control` (label left, control right),
+  `.rows` (borderless list rows), `.inline-form` (a field and a button on one line)
 - **Surface:** `.card`, `.card-head`, `.banner` + `.ok` `.warn` `.bad`, `.empty`, `.skeleton`, `.savebar`
 - **Button:** `.btn` + `.primary` `.ghost` `.danger` `.small`; `.icon-btn`; `.linklike`; `.tip` with
   `data-tip="Text"` for a tooltip
@@ -76,6 +79,23 @@ the page changes in place or has timers to stop.
 
 A page that needs its own controls in the top bar puts them in `shell.bar`, and lists for the drawer
 in `shell.drawer`, and removes both in `cleanup`. See the end of `mountInbox` in `inbox.js`.
+
+### A settings page
+
+Add the `settings` class to the page root (`root.classList.add('settings')`). The title comes from
+`pageHead` and grows into the display style; each section is a `.group`, not a card.
+
+```js
+h('section', { class: 'group', 'aria-labelledby': 'set-thing' },
+  h('div', { class: 'group-head' }, h('h2', { id: 'set-thing', text: 'Thing' }), pill('ok', 'On')),
+  h('div', { class: 'set-row' },
+    h('div', { class: 'set-text' }, h('span', { class: 'label', text: 'Do the thing' }), h('p', { class: 'hint', text: 'What it does.' })),
+    h('div', { class: 'set-control' }, button)),
+)
+```
+
+A settings page is one column and one primary button ("Save …"). Lists inside use `.list` + `.item`
+or `.rows`; editor rows lose their boxes and are separated by hairlines.
 
 ### A list
 

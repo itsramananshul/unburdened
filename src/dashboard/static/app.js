@@ -433,6 +433,7 @@ async function pageWorkflows(root) {
 }
 
 async function pageMailSettings(root, params) {
+  root.classList.add('settings');
   const mod = await import('/assets/inbox-settings.js');
   await mod.mountMailSettings(root, params, inboxHelpers());
 }
@@ -440,6 +441,7 @@ async function pageMailSettings(root, params) {
 // ---------------------------------------------------------------- Status
 
 async function pageStatus(root) {
+  root.classList.add('settings');
   const s = await api('GET', '/api/status');
   refreshWorkerPill(s);
   root.append(pageHead('Status', 'What Unburdened is doing right now.'));
@@ -459,9 +461,9 @@ async function pageStatus(root) {
   const q = s.worker.queue;
   const workerCard = h(
     'section',
-    { class: 'card', 'aria-labelledby': 'st-worker' },
-    h('div', { class: 'card-head' }, h('h2', { id: 'st-worker', text: 'Worker' }), pill(wKind, wText)),
-    s.worker.reason ? h('p', { class: 'muted small', text: s.worker.reason }) : null,
+    { class: 'group', 'aria-labelledby': 'st-worker' },
+    h('div', { class: 'group-head' }, h('h2', { id: 'st-worker', text: 'Worker' }), pill(wKind, wText)),
+    s.worker.reason ? h('p', { class: 'hint', text: s.worker.reason }) : null,
     h(
       'dl',
       { class: 'kv' },
@@ -494,22 +496,21 @@ async function pageStatus(root) {
     );
     return h(
       'section',
-      { class: 'card', 'aria-labelledby': id },
-      h('div', { class: 'card-head' }, h('h2', { id, text: title }), pill(kind, text)),
-      check ? h('p', { class: 'small' }, h('span', { text: check.message }), ' ', h('span', { class: 'muted' }, '(', when(check.at), ')')) : h('p', { class: 'muted small', text: emptyText }),
-      h('div', { class: 'row' }, btn),
-      result,
+      { class: 'group', 'aria-labelledby': id },
+      h('div', { class: 'group-head' }, h('h2', { id, text: title }), pill(kind, text)),
+      h(
+        'div',
+        { class: 'set-row' },
+        h('div', { class: 'set-text' }, check ? h('p', { class: 'small' }, h('span', { text: check.message }), ' ', h('span', { class: 'muted' }, '(', when(check.at), ')')) : h('p', { class: 'hint', text: emptyText }), result),
+        h('div', { class: 'set-control' }, btn),
+      ),
     );
   };
 
   root.append(
-    h(
-      'div',
-      { class: 'grid-2' },
-      workerCard,
-      connCard('Mail server', 'st-mail', s.mail, '/api/connections/test-mail', 'Checked when the worker connects, or with the button.'),
-      connCard('AI model', 'st-ai', s.ai, '/api/connections/test-ai', 'Checked with the button; the worker reports AI errors here too.'),
-    ),
+    workerCard,
+    connCard('Mail server', 'st-mail', s.mail, '/api/connections/test-mail', 'Checked when the worker connects, or with the button.'),
+    connCard('AI model', 'st-ai', s.ai, '/api/connections/test-ai', 'Checked with the button; the worker reports AI errors here too.'),
   );
   root.append(agentCard(s));
   root.append(h('p', { class: 'muted small' }, 'Version ', h('span', { class: 'num', translate: 'no', text: s.version })));
@@ -564,9 +565,9 @@ function agentCard(s) {
   });
   return h(
     'section',
-    { class: 'card', 'aria-labelledby': 'st-agent' },
-    h('div', { class: 'card-head' }, h('div', null, h('h2', { id: 'st-agent', text: 'Connect Claude (MCP)' }), h('p', { text: 'Claude talks to your mailbox through the agent’s MCP server, using the agent token.' })), pill(kind, text)),
-    a.reason ? h('p', { class: 'muted small', text: a.reason }) : null,
+    { class: 'group', 'aria-labelledby': 'st-agent' },
+    h('div', { class: 'group-head' }, h('div', null, h('h2', { id: 'st-agent', text: 'Connect Claude (MCP)' }), h('p', { text: 'Claude talks to your mailbox through the agent’s MCP server, using the agent token.' })), pill(kind, text)),
+    a.reason ? h('p', { class: 'hint', text: a.reason }) : null,
     h(
       'dl',
       { class: 'kv' },
@@ -628,6 +629,7 @@ function secretField(opts) {
 }
 
 async function pageConnections(root) {
+  root.classList.add('settings');
   const c = await api('GET', '/api/connections');
   root.append(pageHead('Connections', 'Where your mail and your AI model are. Passwords and keys are stored encrypted on the server and are never shown again.'));
   if (c.usesImap) {
@@ -694,21 +696,21 @@ async function pageConnections(root) {
     errorBox,
     h(
       'section',
-      { class: 'card', 'aria-labelledby': 'cx-mail' },
-      h('div', { class: 'card-head' }, h('h2', { id: 'cx-mail', text: 'Mail server' })),
+      { class: 'group', 'aria-labelledby': 'cx-mail' },
+      h('div', { class: 'group-head' }, h('h2', { id: 'cx-mail', text: 'Mail server' })),
       h('div', { class: 'form-grid' }, f.mailUrl, f.username, f.password),
       testButton('Test mail connection', '/api/connections/test-mail', (v) => ({ mailUrl: v.mailUrl, username: v.username, password: v.password })),
     ),
     h(
       'section',
-      { class: 'card', 'aria-labelledby': 'cx-ai' },
-      h('div', { class: 'card-head' }, h('h2', { id: 'cx-ai', text: 'AI model' })),
+      { class: 'group', 'aria-labelledby': 'cx-ai' },
+      h('div', { class: 'group-head' }, h('h2', { id: 'cx-ai', text: 'AI model' })),
       c.aiFake ? banner('warn', 'This config uses the fake test model.', 'The AI fields are kept as they are while the test model is configured.') : null,
       h('div', { class: 'form-grid' }, f.aiBaseUrl, f.aiModel, f.aiApiKey),
       h('label', { class: 'check' }, noKey, 'This AI server needs no key'),
       testButton('Test AI', '/api/connections/test-ai', (v) => ({ aiBaseUrl: v.aiBaseUrl, aiModel: v.aiModel, aiApiKey: v.aiApiKey, aiNoKey: v.aiNoKey })),
     ),
-    h('section', { class: 'card', 'aria-labelledby': 'cx-you' }, h('div', { class: 'card-head' }, h('h2', { id: 'cx-you', text: 'You' })), h('div', { class: 'form-grid' }, f.ownerEmail, f.timezone), tzList),
+    h('section', { class: 'group', 'aria-labelledby': 'cx-you' }, h('div', { class: 'group-head' }, h('h2', { id: 'cx-you', text: 'You' })), h('div', { class: 'form-grid' }, f.ownerEmail, f.timezone), tzList),
     h('div', { class: 'savebar' }, h('p', { class: 'small muted', text: 'Saving restarts the worker and agent with the new settings.' }), save),
   );
   form.addEventListener('submit', (e) => {
@@ -786,6 +788,7 @@ function flattenLabels(categories, crossCutting) {
 }
 
 async function pageSorting(root) {
+  root.classList.add('settings');
   const s = await api('GET', '/api/settings');
   const sec = s.sections;
   const labelsRaw = sec.labels || {};
@@ -871,8 +874,8 @@ async function pageSorting(root) {
     });
     return h(
       'section',
-      { class: 'card', 'aria-labelledby': 'so-quick' },
-      h('div', { class: 'card-head' }, h('div', null, h('h2', { id: 'so-quick', text: 'Quick rule' }), h('p', { text: 'For example: anything from github.com goes to a GitHub folder. This adds a label, a rule and a folder rule below.' }))),
+      { class: 'group', 'aria-labelledby': 'so-quick' },
+      h('div', { class: 'group-head' }, h('div', null, h('h2', { id: 'so-quick', text: 'Quick rule' }), h('p', { text: 'For example: anything from github.com goes to a GitHub folder. This adds a label, a rule and a folder rule below.' }))),
       h('div', { class: 'quick' }, h('div', { class: 'field' }, h('span', { class: 'label', text: 'When' }), fieldSel), h('div', { class: 'field' }, h('span', { class: 'label', text: 'contains' }), value), h('div', { class: 'field' }, h('span', { class: 'label', text: 'then' }), action), h('div', { class: 'field' }, h('span', { class: 'label', text: 'named' }), name), add),
       err,
     );
@@ -984,13 +987,13 @@ async function pageSorting(root) {
     });
     return h(
       'section',
-      { class: 'card', 'aria-labelledby': 'so-labels' },
-      h('div', { class: 'card-head' }, h('div', null, h('h2', { id: 'so-labels', text: 'Labels' }), h('p', { text: 'The kinds of mail you get. Each label shows up as a tag in your mail app.' }))),
-      model.categories.length ? cats : h('p', { class: 'empty', text: 'No labels yet. Add at least one.' }),
+      { class: 'group', 'aria-labelledby': 'so-labels' },
+      h('div', { class: 'group-head' }, h('div', null, h('h2', { id: 'so-labels', text: 'Labels' }), h('p', { text: 'The kinds of mail you get. Each label shows up as a tag in your mail app.' }))),
+      model.categories.length ? cats : h('p', { class: 'hint', text: 'No labels yet. Add at least one.' }),
       h('div', { class: 'row' }, addCat),
       h('hr', { class: 'divider' }),
       h('div', null, h('h3', { text: 'Tags that can go on any email' }), h('p', { class: 'hint', text: 'For example “Needs Reply”. Reminders and reply drafts use these.' })),
-      model.crossCutting.length ? tags : h('p', { class: 'empty', text: 'No tags.' }),
+      model.crossCutting.length ? tags : h('p', { class: 'hint', text: 'No tags.' }),
       h('div', { class: 'row' }, addTag),
     );
   }
@@ -1070,9 +1073,9 @@ async function pageSorting(root) {
     } });
     return h(
       'section',
-      { class: 'card', 'aria-labelledby': 'so-rules' },
-      h('div', { class: 'card-head' }, h('div', null, h('h2', { id: 'so-rules', text: 'Rules' }), h('p', { text: 'Rules run before the AI and always win. Matching ignores upper and lower case.' }))),
-      model.rules.length ? list : h('p', { class: 'empty', text: 'No rules. The AI decides from the label descriptions alone.' }),
+      { class: 'group', 'aria-labelledby': 'so-rules' },
+      h('div', { class: 'group-head' }, h('div', null, h('h2', { id: 'so-rules', text: 'Rules' }), h('p', { text: 'Rules run before the AI and always win. Matching ignores upper and lower case.' }))),
+      model.rules.length ? list : h('p', { class: 'hint', text: 'No rules. The AI decides from the label descriptions alone.' }),
       h('div', { class: 'row' }, add),
     );
   }
@@ -1154,9 +1157,9 @@ async function pageSorting(root) {
     } });
     return h(
       'section',
-      { class: 'card', 'aria-labelledby': 'so-filing' },
-      h('div', { class: 'card-head' }, h('div', null, h('h2', { id: 'so-filing', text: 'Folders' }), h('p', { text: 'Put mail into folders. Mail is never deleted, important mail is never moved out of the Inbox, and every filing can be undone.' }))),
-      model.filingRules.length ? list : h('p', { class: 'empty', text: 'No folder rules.' }),
+      { class: 'group', 'aria-labelledby': 'so-filing' },
+      h('div', { class: 'group-head' }, h('div', null, h('h2', { id: 'so-filing', text: 'Folders' }), h('p', { text: 'Put mail into folders. Mail is never deleted, important mail is never moved out of the Inbox, and every filing can be undone.' }))),
+      model.filingRules.length ? list : h('p', { class: 'hint', text: 'No folder rules.' }),
       h('div', { class: 'row' }, add),
     );
   }
@@ -1199,9 +1202,9 @@ async function pageSorting(root) {
     } });
     return h(
       'section',
-      { class: 'card', 'aria-labelledby': 'so-archive' },
-      h('div', { class: 'card-head' }, h('div', null, h('h2', { id: 'so-archive', text: 'Auto-archive' }), h('p', { text: 'Take mail out of the Inbox into Archive. Never deletes, skips important mail, and stops for an email you moved back.' }))),
-      model.archiveRules.length ? list : h('p', { class: 'empty', text: 'No archive rules.' }),
+      { class: 'group', 'aria-labelledby': 'so-archive' },
+      h('div', { class: 'group-head' }, h('div', null, h('h2', { id: 'so-archive', text: 'Auto-archive' }), h('p', { text: 'Take mail out of the Inbox into Archive. Never deletes, skips important mail, and stops for an email you moved back.' }))),
+      model.archiveRules.length ? list : h('p', { class: 'hint', text: 'No archive rules.' }),
       h('div', { class: 'row' }, add),
     );
   }
@@ -1282,6 +1285,7 @@ async function pageSorting(root) {
 // ---------------------------------------------------------------- AI features
 
 async function pageFeatures(root) {
+  root.classList.add('settings');
   const s = await api('GET', '/api/settings');
   const sec = s.sections;
   const on = (k, def) => (sec[k] ? sec[k].enabled !== false : def);
@@ -1329,7 +1333,7 @@ async function pageFeatures(root) {
       obj.enabled = v;
       markDirty();
     }, desc);
-  const card = (id, title, ...kids) => h('section', { class: 'card', 'aria-labelledby': id }, h('h2', { id, text: title }), ...kids);
+  const card = (id, title, ...kids) => h('section', { class: 'group', 'aria-labelledby': id }, h('div', { class: 'group-head' }, h('h2', { id, text: title })), ...kids);
 
   root.append(pageHead('AI features', 'Choose what Unburdened does on its own. Nothing is ever sent or deleted for you.'));
   if (!s.configExists) root.append(banner('warn', 'Connect your mail server and AI first.', 'Saving needs a working connection. Go to Connections.'));
@@ -1458,6 +1462,7 @@ async function pageFeatures(root) {
 // ---------------------------------------------------------------- Preview
 
 async function pagePreview(root, params) {
+  root.classList.add('settings');
   const status = await api('GET', '/api/status');
   root.append(pageHead('Preview', 'See what Unburdened would do to your newest Inbox emails, without changing anything.'));
   if (status.setupMode) {
@@ -1466,10 +1471,10 @@ async function pagePreview(root, params) {
   }
   const initial = Math.min(50, Math.max(1, Number(params.get('n')) || 20));
   const n = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 50, value: String(initial), name: 'limit' });
-  const limitField = field({ label: 'How many of the newest Inbox emails', input: n, hint: 'Each email goes to your AI model, so 50 can take a minute or two.' });
+  const limitField = field({ label: 'How many of the newest Inbox emails', input: n });
   const run = h('button', { class: 'btn primary', type: 'submit', text: 'Run preview' });
   const out = h('div', { class: 'stack', 'aria-live': 'polite' });
-  const form = h('form', { class: 'card', novalidate: true }, h('div', { class: 'quick' }, limitField, run));
+  const form = h('form', { class: 'group', novalidate: true }, h('div', { class: 'inline-form' }, limitField, run), h('p', { class: 'hint', text: 'Each email goes to your AI model, so 50 can take a minute or two.' }));
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const value = Number(n.value);
@@ -1497,7 +1502,7 @@ async function pagePreview(root, params) {
 function previewResult(r) {
   const items = r.items || [];
   const head = banner('ok', 'Nothing was changed. This only shows what Unburdened would do.', r.notes && r.notes.length ? r.notes : `Checked ${items.length} email${items.length === 1 ? '' : 's'}.`);
-  if (items.length === 0) return [head, h('p', { class: 'empty', text: 'Your Inbox is empty.' })];
+  if (items.length === 0) return [head, h('p', { class: 'hint', text: 'Your Inbox is empty.' })];
   const counts = { folder: 0, archive: 0 };
   const list = h('div', { class: 'list' });
   for (const it of items) {
@@ -1522,7 +1527,7 @@ function previewResult(r) {
     );
   }
   const summary = h('p', { class: 'muted small num', text: `${items.length} checked · ${counts.folder} would be filed · ${counts.archive} would be archived · generated ${dateFmt.format(new Date(r.generatedAt))}` });
-  return [head, h('section', { class: 'card', 'aria-label': 'Preview results' }, summary, list)];
+  return [head, h('section', { class: 'group', 'aria-label': 'Preview results' }, summary, list)];
 }
 
 // ---------------------------------------------------------------- Activity
@@ -1543,6 +1548,7 @@ const RUN_WORDS = {
 };
 
 async function pageActivity(root) {
+  root.classList.add('settings');
   const a = await api('GET', '/api/activity');
   const refresh = h('button', { class: 'btn', type: 'button', text: 'Refresh', onclick: () => route(true) });
   root.append(pageHead('Activity', 'What Unburdened did, newest first. Undo puts back what a run changed.', refresh));
@@ -1555,8 +1561,8 @@ async function pageActivity(root) {
     root.append(
       h(
         'section',
-        { class: 'card', 'aria-labelledby': 'ac-problems' },
-        h('div', { class: 'card-head' }, h('h2', { id: 'ac-problems', text: 'Problems' }), pill('bad', String(problems.length))),
+        { class: 'group', 'aria-labelledby': 'ac-problems' },
+        h('div', { class: 'group-head' }, h('h2', { id: 'ac-problems', text: 'Problems' }), pill('bad', String(problems.length))),
         h('div', { class: 'list' }, problems.slice(0, 15).map((p) => h('div', { class: 'item' }, h('div', { class: 'item-top' }, h('span', { class: 'item-sub', text: p.text }), h('span', { class: 'item-time' }, when(p.at)))))),
       ),
     );
@@ -1581,9 +1587,9 @@ async function pageActivity(root) {
   root.append(
     h(
       'section',
-      { class: 'card', 'aria-labelledby': 'ac-emails' },
+      { class: 'group', 'aria-labelledby': 'ac-emails' },
       h('h2', { id: 'ac-emails', text: 'Recent emails' }),
-      a.emails.length ? emails : h('p', { class: 'empty', text: 'Nothing yet. When the worker sorts mail, it shows up here.' }),
+      a.emails.length ? emails : h('p', { class: 'hint', text: 'Nothing yet. When the worker sorts mail, it shows up here.' }),
     ),
   );
 
@@ -1621,11 +1627,11 @@ async function pageActivity(root) {
   root.append(
     h(
       'section',
-      { class: 'card', 'aria-labelledby': 'ac-runs' },
+      { class: 'group', 'aria-labelledby': 'ac-runs' },
       h('h2', { id: 'ac-runs', text: 'Runs' }),
       rows.length
         ? h('div', { class: 'table-wrap' }, h('table', null, h('thead', null, h('tr', null, ['Run', 'What', 'When', 'Result', ''].map((t, i) => h('th', { scope: 'col', text: t, 'aria-label': i === 4 ? 'Undo' : null })))), h('tbody', null, rows)))
-        : h('p', { class: 'empty', text: 'No runs with changes yet.' }),
+        : h('p', { class: 'hint', text: 'No runs with changes yet.' }),
     ),
   );
 }

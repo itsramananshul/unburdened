@@ -35,7 +35,12 @@ export async function mountMailSettings(root, params, ui) {
     });
   }
   const card = (id, title, intro, ...kids) =>
-    h('section', { class: 'card', id: `ms-${id}`, 'aria-labelledby': `ms-${id}-h` }, h('h2', { id: `ms-${id}-h`, text: title }), intro ? h('p', { class: 'muted', text: intro }) : null, ...kids);
+    h(
+      'section',
+      { class: 'group', id: `ms-${id}`, 'aria-labelledby': `ms-${id}-h` },
+      h('div', { class: 'group-head' }, h('div', null, h('h2', { id: `ms-${id}-h`, text: title }), intro ? h('p', { text: intro }) : null)),
+      ...kids,
+    );
 
   // ---------- split tabs ----------
   const tabsCard = (() => {
@@ -232,9 +237,9 @@ export async function mountMailSettings(root, params, ui) {
           h('h3', { text: 'Messages you asked about' }),
           rs.messages.length
             ? h('div', { class: 'table-wrap' }, h('table', null, h('thead', null, h('tr', null, ['Subject', 'To', 'Read receipt', 'Opens'].map((t) => h('th', { scope: 'col', text: t })))), h('tbody', null, rs.messages.map((m) => h('tr', null, h('td', { class: 'clip', text: m.subject || '(no subject)' }), h('td', { class: 'clip', text: m.to }), h('td', { text: m.receiptRequested ? (m.readAt ? `Read ${fullDate(m.readAt)}` : 'No receipt yet') : '—' }), h('td', { text: m.tracked ? (m.opens.length ? `${m.opens.length}, last ${fullDate(m.opens[0])}` : 'Not opened yet') : '—' }))))))
-            : h('p', { class: 'empty', text: 'None yet. Tick "Read receipt" or "Track opens" when you send a message.' }),
+            : h('p', { class: 'hint', text: 'None yet. Tick "Read receipt" or "Track opens" when you send a message.' }),
           h('h3', { text: 'Recent opens' }),
-          op.opens.length ? h('ul', null, op.opens.slice(0, 30).map((o) => h('li', null, h('strong', { text: o.subject || '(no subject)' }), ` to ${o.to || '?'}, ${fullDate(o.at)}`))) : h('p', { class: 'empty', text: 'No opens recorded.' }),
+          op.opens.length ? h('ul', null, op.opens.slice(0, 30).map((o) => h('li', null, h('strong', { text: o.subject || '(no subject)' }), ` to ${o.to || '?'}, ${fullDate(o.at)}`))) : h('p', { class: 'hint', text: 'No opens recorded.' }),
         );
       } catch (err) {
         list.replaceChildren(banner('bad', 'Read status could not be loaded.', err.message));
@@ -286,7 +291,7 @@ export async function mountMailSettings(root, params, ui) {
                   }),
                 ),
               ))
-            : h('p', { class: 'empty', text: 'Nothing scheduled. Use "Send later" in the compose window.' }),
+            : h('p', { class: 'hint', text: 'Nothing scheduled. Use "Send later" in the compose window.' }),
         );
       } catch (err) {
         body.replaceChildren(banner('bad', 'Scheduled sends could not be loaded.', err.message));
@@ -370,7 +375,7 @@ export async function mountMailSettings(root, params, ui) {
                 }),
               ),
             ))
-          : h('p', { class: 'empty', text: 'No snippets yet.' }),
+          : h('p', { class: 'hint', text: 'No snippets yet.' }),
       );
     }
     draw();
@@ -450,7 +455,7 @@ export async function mountMailSettings(root, params, ui) {
                 }
               }),
             }))))
-          : h('p', { class: 'empty', text: 'Remote images are blocked for every sender.' }),
+          : h('p', { class: 'hint', text: 'Remote images are blocked for every sender.' }),
       );
     async function loadMutes() {
       if (!mailOk) return;
@@ -471,7 +476,7 @@ export async function mountMailSettings(root, params, ui) {
                   }
                 }),
               }))))
-            : h('p', { class: 'empty', text: 'No muted conversations.' }),
+            : h('p', { class: 'hint', text: 'No muted conversations.' }),
         );
       } catch (err) {
         muteList.replaceChildren(banner('bad', 'Muted conversations could not be loaded.', err.message));
