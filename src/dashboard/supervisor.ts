@@ -166,6 +166,11 @@ export class Supervisor {
     return this.mail?.inbox ?? null;
   }
 
+  /** The shared runtime's send queue (undo window, audit), or null when the mail part is not running. */
+  sendRuntime(): AgentRuntime | null {
+    return this.mail?.runtime ?? null;
+  }
+
   get workerRunning(): boolean {
     return this.workerState === 'running';
   }
@@ -371,6 +376,8 @@ export class Supervisor {
       this.recordProblem('worker', `worker could not start: ${message}`);
       return;
     }
+    // Approved workflow forwards and replies use the shared runtime's held-send queue.
+    ctx.sends = () => this.sendRuntime();
     const handle = startWorker(ctx, { onLog: (m) => this.onWorkerLog(m) });
     const part: WorkerPart = { ctx, handle };
     this.worker = part;

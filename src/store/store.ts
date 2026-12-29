@@ -20,8 +20,10 @@ export type ChangeOp =
   | 'reminder'
   | 'reminder-undo'
   | 'draft'
-  | 'draft-undo';
-export type RunKind = 'backfill' | 'sync' | 'undo' | 'archive' | 'snooze' | 'followup' | 'briefing' | 'webhook' | 'file' | 'reminder' | 'draft';
+  | 'draft-undo'
+  | 'workflow'
+  | 'workflow-undo';
+export type RunKind = 'backfill' | 'sync' | 'undo' | 'archive' | 'snooze' | 'followup' | 'briefing' | 'webhook' | 'file' | 'reminder' | 'draft' | 'workflow';
 export type RunStatus = 'running' | 'done' | 'completed_with_errors' | 'failed';
 
 export interface RunRow {

@@ -24,6 +24,30 @@ export interface WorkerContext {
   sleep: (ms: number) => Promise<void>;
   /** Fetch implementation used by the notification webhook (injectable for tests). */
   fetch: typeof fetch;
+  /**
+   * The held-send queue of the agent runtime, for approved workflow forwards and replies.
+   * Absent (or returning null) when no runtime runs; send steps are then not run.
+   */
+  sends?: () => WorkflowSender | null;
+}
+
+/** A queued workflow send, as the agent runtime reports it. */
+export interface WorkflowSendRow {
+  id: string;
+  status: string;
+  releaseAt: number;
+}
+
+/** What workflows need from the agent runtime: the same undo window and audit as every send. */
+export interface WorkflowSender {
+  enqueueWorkflowSend(input: {
+    workflowId: number;
+    emailId: string;
+    kind: 'forward' | 'reply';
+    payload: { to: string[]; subject: string; textBody: string; inReplyTo?: string[]; references?: string[] };
+  }): Promise<{ send: WorkflowSendRow; mode: string }>;
+  cancelSend(sendId: string): Promise<{ send: WorkflowSendRow }>;
+  getSend(sendId: string): WorkflowSendRow;
 }
 
 export function createWorkerContext(input: {

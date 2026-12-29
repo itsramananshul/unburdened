@@ -13,6 +13,8 @@ import { isIncomingMail } from './autopilot-util.ts';
 import { ruleHeaderNames, type WorkerContext } from './context.ts';
 import { maybeCreateDraft, type DraftOutcome } from './drafts.ts';
 import { runFiling, type FilingOutcome } from './filing.ts';
+import { runWorkflows, type WorkflowOutcome } from '../workflows/run.ts';
+import { workflowStoreFor } from '../workflows/store.ts';
 import { evaluateFollowUp, sentMailboxIds, type FollowUpEvalOutcome } from './followup.ts';
 import { applyPriority, type PriorityOutcome } from './priority.ts';
 import { scheduleReminder, type ReminderScheduleOutcome } from './reminders.ts';
@@ -128,12 +130,14 @@ export async function processJob(ctx: WorkerContext, job: JobRow, runId: number)
   let summaryOutcome: SummaryOutcome | null = null;
   let reminderOutcome: ReminderScheduleOutcome | null = null;
   let draftOutcome: DraftOutcome | null = null;
+  let workflowOutcomes: WorkflowOutcome[] = [];
   // Only present when the feature ran, so decisions without these features look as before.
   const autoPayload = (): Record<string, unknown> => ({
     ...(filingOutcomes.length > 0 ? { filing: filingOutcomes } : {}),
     ...(summaryOutcome ? { summary: summaryOutcome } : {}),
     ...(reminderOutcome ? { reminder: reminderOutcome } : {}),
     ...(draftOutcome ? { draft: draftOutcome } : {}),
+    ...(workflowOutcomes.length > 0 ? { workflows: workflowOutcomes.map((w) => ({ workflowId: w.workflowId, workflowRunId: w.workflowRunId, mode: w.mode, status: w.status })) } : {}),
   });
   try {
     if (result.status !== 'email-gone') {
@@ -142,7 +146,9 @@ export async function processJob(ctx: WorkerContext, job: JobRow, runId: number)
       }
       const acceptedLabels = decision.accepted.map((a) => a.label);
       const matchedRuleIds = decision.ruleMatches.map((m) => m.ruleId);
-      const needsSent = config.followUps.enabled || config.reminders.enabled || config.autoDrafts.enabled || config.filing.enabled || config.summaries.enabled;
+      // Only new mail: a backfill of old mail never starts workflows.
+      const hasWorkflows = store.getRun(runId)?.kind !== 'backfill' && workflowStoreFor(store).hasEnabled();
+      const needsSent = config.followUps.enabled || config.reminders.enabled || config.autoDrafts.enabled || config.filing.enabled || config.summaries.enabled || hasWorkflows;
       const sentIds = needsSent ? await sentMailboxIds(ctx) : new Set<string>();
       const existingDrafts = needsSent ? await ctx.mailboxes.findByRole('drafts') : null;
       const outgoing = new Set([...sentIds, ...(existingDrafts ? [existingDrafts.id] : [])]);
@@ -156,6 +162,10 @@ export async function processJob(ctx: WorkerContext, job: JobRow, runId: number)
           matchedRuleIds,
           priority: priorityOutcome ? priorityOutcome.row : null,
         });
+      }
+      // Workflows run on new mail after filing, with the labels and rules this email matched.
+      if (hasWorkflows && incoming) {
+        workflowOutcomes = await runWorkflows(ctx, { email, contentHash, acceptedLabels, matchedRuleIds });
       }
       archiveOutcome = await runAutoArchive(ctx, {
         emailId,

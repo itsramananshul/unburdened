@@ -8,7 +8,8 @@
 // the recorded post-run snapshot, even if the user only changed an unrelated flag.
 // A filing is undone like an archive (back to Inbox for a move, out of the folder), a reminder
 // by removing the keywords and Inbox membership it added, and an automatic reply draft by
-// destroying that draft, only if it is still the unchanged draft the worker saved.
+// destroying that draft, only if it is still the unchanged draft the worker saved. A workflow
+// change (labels, read, star, folders, archive, snooze of one email) is undone like an archive.
 
 import type { ChangeRow, RunStatus } from '../store/store.ts';
 import { DRAFT_KEYWORD } from './autopilot-util.ts';
@@ -76,7 +77,7 @@ export async function undoRun(ctx: WorkerContext, targetRunId: number): Promise<
       }
       // Archive, filing and reminder changes also restore what they removed and are not
       // blocked by unrelated edits (the owner reading or flagging the email).
-      const isArchive = change.op === 'archive' || change.op === 'file' || change.op === 'reminder';
+      const isArchive = change.op === 'archive' || change.op === 'file' || change.op === 'reminder' || change.op === 'workflow';
       const removedKeywords = [...change.addedKeywords];
       const removedMailboxIds = [...change.addedMailboxIds];
       // An archive change also removed the email from its previous mailbox (Inbox); undo
@@ -120,7 +121,7 @@ export async function undoRun(ctx: WorkerContext, targetRunId: number): Promise<
       const undoRowId = store.insertPendingChange({
         runId: undoRunId,
         emailId: change.emailId,
-        op: change.op === 'archive' ? 'archive-undo' : change.op === 'file' ? 'file-undo' : change.op === 'reminder' ? 'reminder-undo' : 'undo',
+        op: change.op === 'archive' ? 'archive-undo' : change.op === 'file' ? 'file-undo' : change.op === 'reminder' ? 'reminder-undo' : change.op === 'workflow' ? 'workflow-undo' : 'undo',
         beforeKeywords: meta.keywords,
         beforeMailboxIds: meta.mailboxIds,
         afterKeywords,
@@ -209,7 +210,7 @@ export async function undoRun(ctx: WorkerContext, targetRunId: number): Promise<
   }
 }
 
-const UNDOABLE_OPS = new Set<string>(['label', 'archive', 'file', 'reminder', 'draft']);
+const UNDOABLE_OPS = new Set<string>(['label', 'archive', 'file', 'reminder', 'draft', 'workflow']);
 
 /**
  * Undo an automatic reply draft: destroy it, but only while it is still the unchanged draft

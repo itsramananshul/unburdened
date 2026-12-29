@@ -860,6 +860,27 @@ export class AgentRuntime {
     });
   }
 
+  /**
+   * Queue a forward or reply of an approved workflow. The worker passes only recipients the
+   * owner typed into the workflow; the message goes through the same held-send table, undo
+   * window and audit as every other send, and can be cancelled until it is released.
+   */
+  async enqueueWorkflowSend(input: {
+    workflowId: number;
+    emailId: string;
+    kind: 'forward' | 'reply';
+    payload: SendPayload;
+  }): Promise<{ send: SendRow; mode: 'held' | 'scheduled' | 'sent' }> {
+    return this.enqueueSend({
+      toolName: 'workflow_send',
+      kind: `workflow-${input.kind}`,
+      conversationId: null,
+      emailId: input.emailId,
+      payload: input.payload,
+      sendAt: null,
+    });
+  }
+
   /** Sends with a send-later time that have not gone out yet (held locally or held by the server). */
   listScheduledSends(): SendRow[] {
     const now = this.now();

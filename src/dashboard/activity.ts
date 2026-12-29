@@ -6,12 +6,12 @@ import type { AppConfig } from '../config.ts';
 import type { ChangeRow, RunRow, Store } from '../store/store.ts';
 import { listRecentSummaries } from '../worker/summaries.ts';
 
-const ACTION_OPS = new Set(['label', 'file', 'archive', 'reminder', 'draft']);
+const ACTION_OPS = new Set(['label', 'file', 'archive', 'reminder', 'draft', 'workflow']);
 /** Same set undo.ts can reverse. */
 const UNDOABLE_OPS = ACTION_OPS;
 
 export interface ActivityAction {
-  kind: 'tagged' | 'filed' | 'copied' | 'archived' | 'reminder' | 'draft';
+  kind: 'tagged' | 'filed' | 'copied' | 'archived' | 'reminder' | 'draft' | 'workflow';
   text: string;
   runId: number;
   status: string;
@@ -71,6 +71,11 @@ function describe(config: AppConfig, c: ChangeRow): Omit<ActivityAction, 'runId'
       return { kind: 'reminder', text: 'Reminder: no reply yet' };
     case 'draft':
       return { kind: 'draft', text: 'Reply draft saved' };
+    case 'workflow': {
+      const name = typeof c.reason.name === 'string' ? c.reason.name : 'a workflow';
+      const steps = Array.isArray(c.reason.steps) ? c.reason.steps.filter((x): x is string => typeof x === 'string') : [];
+      return { kind: 'workflow', text: `Workflow ${name}: ${steps.join(', ') || 'changed'}` };
+    }
     default:
       return null;
   }
