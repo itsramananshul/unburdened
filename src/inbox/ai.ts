@@ -345,7 +345,10 @@ export class InboxAi {
 
   async approve(idRaw: unknown): Promise<Record<string, unknown>> {
     const id = checkId(idRaw, 'action id');
-    return { action: await this.agentCall(() => this.svc.runtime.approveAction(id)) };
+    const action = await this.agentCall(() => this.svc.runtime.approveAction(id));
+    // An event the owner just allowed shows up in the open Calendar and the "Today" strip.
+    if (action.tool === 'create_event' && action.status === 'executed') this.svc.notify('calendar', { at: Date.now() });
+    return { action };
   }
 
   async decline(idRaw: unknown): Promise<Record<string, unknown>> {

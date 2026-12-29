@@ -4,6 +4,7 @@
 import { BINDINGS, displayKeys } from './inbox-keys.js';
 import { nodes } from './inbox-dom.js';
 import { BUILTIN_VARIABLES } from './inbox-snippets.js';
+import { forgetCalendarBoot } from './calendar-ui.js';
 
 const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
 const fullFmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -481,6 +482,112 @@ export async function mountMailSettings(root, params, ui) {
     return card('privacy', 'Images and muted conversations', null, h('h3', { text: 'Senders whose remote images always load' }), imgList, h('h3', { text: 'Muted conversations' }), h('p', { class: 'muted small', text: 'New mail in a muted conversation is archived as it arrives.' }), muteList);
   })();
 
+  // ---------- calendar ----------
+  const calendarCard = (() => {
+    const c = raw.calendar && typeof raw.calendar === 'object' ? raw.calendar : {};
+    const jit = c.jitsi && typeof c.jitsi === 'object' ? c.jitsi : {};
+    const workDays = Array.isArray(c.workDays) ? c.workDays : [1, 2, 3, 4, 5];
+    const dayNames = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
+    const dayBoxes = dayNames.map(([n, t]) => h('label', { class: 'check' }, h('input', { type: 'checkbox', value: String(n), checked: workDays.includes(n) }), t));
+    const days = h('fieldset', { class: 'choice-group' }, h('legend', { text: 'Working days' }), h('div', { class: 'row' }, dayBoxes));
+    const num = (label, hint, value, min, max) => field({ label, hint, input: h('input', { type: 'number', min, max, step: 1, inputmode: 'numeric', value: String(value) }) });
+    const start = field({ label: 'Working hours start', input: h('input', { type: 'time', step: 300, value: c.workStart || '09:00' }) });
+    const end = field({ label: 'Working hours end', input: h('input', { type: 'time', step: 300, value: c.workEnd || '17:00' }) });
+    const minutes = num('Meeting length (minutes)', 'For Share availability and Find time.', c.meetingMinutes ?? 30, 5, 480);
+    const buffer = num('Buffer (minutes)', 'Free time kept before and after other events.', c.bufferMinutes ?? 10, 0, 120);
+    const ahead = num('Days ahead', 'How many working days Share availability looks at.', c.daysAhead ?? 5, 1, 30);
+    const slots = num('Most times to offer', null, c.maxSlots ?? 6, 1, 20);
+    let links = Array.isArray(c.meetingLinks) ? c.meetingLinks.map((l) => ({ name: l.name || '', url: l.url || '' })) : [];
+    const linkList = h('div', { class: 'stack' });
+    const linkErr = h('p', { class: 'error-text', role: 'alert', hidden: true });
+    function drawLinks() {
+      linkList.replaceChildren(
+        ...links.map((l, i) =>
+          h(
+            'div',
+            { class: 'row cal-link-row' },
+            h('input', { type: 'text', 'aria-label': `Name of link ${i + 1}`, placeholder: 'Zoom…', maxlength: 40, value: l.name, autocomplete: 'off', oninput: (e) => (links[i].name = e.currentTarget.value) }),
+            h('input', { type: 'url', 'aria-label': `Address of link ${i + 1}`, placeholder: 'https://zoom.us/j/…', maxlength: 500, value: l.url, autocomplete: 'off', spellcheck: 'false', oninput: (e) => (links[i].url = e.currentTarget.value) }),
+            h('button', { type: 'button', class: 'btn small ghost danger', text: 'Remove', 'aria-label': `Remove link ${i + 1}`, onclick: () => { links.splice(i, 1); drawLinks(); } }),
+          ),
+        ),
+      );
+    }
+    drawLinks();
+    const addLink = h('button', { type: 'button', class: 'btn small', text: 'Add a meeting link', onclick: () => { if (links.length < 10) { links.push({ name: '', url: '' }); drawLinks(); linkList.lastElementChild.querySelector('input').focus(); } } });
+    let jitsiOn = jit.enabled === true;
+    const jitsiSwitch = switchControl('New Jitsi link for each meeting', jitsiOn, (v) => (jitsiOn = v), 'Adds a "New Jitsi link" choice: a random meeting room address on the server below. Nothing is sent to that server until someone opens the link.');
+    const jitsiUrl = field({ label: 'Jitsi server', hint: 'https:// address of the Jitsi server.', input: h('input', { type: 'url', value: jit.serverUrl || 'https://meet.jit.si', spellcheck: 'false', autocomplete: 'off' }) });
+    const btn = h('button', {
+      type: 'button',
+      class: 'btn primary',
+      text: 'Save',
+      onclick: (e) => {
+        const ints = [[minutes, 5, 480], [buffer, 0, 120], [ahead, 1, 30], [slots, 1, 20]];
+        for (const [f, lo, hi] of ints) {
+          const n = Number(f.input.value);
+          if (!Number.isInteger(n) || n < lo || n > hi) {
+            f.setError(`Use a whole number from ${lo} to ${hi}.`);
+            f.input.focus();
+            return;
+          }
+          f.setError('');
+        }
+        const wd = dayBoxes.map((l) => l.querySelector('input')).filter((x) => x.checked).map((x) => Number(x.value));
+        if (!wd.length) {
+          toast('Pick at least one working day.', 'bad');
+          dayBoxes[0].querySelector('input').focus();
+          return;
+        }
+        if (!start.input.value || !end.input.value || end.input.value <= start.input.value) {
+          end.setError('The end must be later than the start.');
+          end.input.focus();
+          return;
+        }
+        end.setError('');
+        const cleaned = links.map((l) => ({ name: l.name.trim(), url: l.url.trim() })).filter((l) => l.name || l.url);
+        const bad = cleaned.find((l) => !l.name || !/^https:\/\/\S+$/i.test(l.url));
+        linkErr.hidden = !bad;
+        if (bad) {
+          linkErr.textContent = 'Each meeting link needs a name and an https:// address.';
+          return;
+        }
+        if (jitsiOn && !/^https:\/\/\S+$/i.test(jitsiUrl.input.value.trim())) {
+          jitsiUrl.setError('Use an https:// address.');
+          jitsiUrl.input.focus();
+          return;
+        }
+        jitsiUrl.setError('');
+        const calendar = {
+          workDays: wd,
+          workStart: start.input.value,
+          workEnd: end.input.value,
+          meetingMinutes: Number(minutes.input.value),
+          bufferMinutes: Number(buffer.input.value),
+          daysAhead: Number(ahead.input.value),
+          maxSlots: Number(slots.input.value),
+          meetingLinks: cleaned,
+          jitsi: { enabled: jitsiOn, serverUrl: jitsiUrl.input.value.trim() || 'https://meet.jit.si' },
+        };
+        void save({ inbox: { calendar } }, e.currentTarget).then(() => forgetCalendarBoot());
+      },
+    });
+    return card(
+      'calendar',
+      'Calendar',
+      'Working hours for Share availability and Find time (in your time zone), and the meeting links you can add to events and messages.',
+      days,
+      h('div', { class: 'form-grid' }, start, end, minutes, buffer, ahead, slots),
+      h('h3', { text: 'Meeting links' }),
+      linkList,
+      linkErr,
+      h('div', { class: 'row' }, addLink),
+      jitsiSwitch,
+      jitsiUrl,
+      h('div', { class: 'row' }, btn),
+    );
+  })();
+
   // ---------- keyboard ----------
   const keysCard = card(
     'keys',
@@ -494,6 +601,7 @@ export async function mountMailSettings(root, params, ui) {
     !mailOk ? banner('warn', 'The inbox is not connected right now.', boot.unavailable) : null,
     tabsCard,
     sendingCard,
+    calendarCard,
     aiCard,
     snoozeCard,
     readCard,

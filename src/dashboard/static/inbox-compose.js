@@ -6,6 +6,7 @@
 
 import { customVariables, fillSnippet, matchSnippets } from './inbox-snippets.js';
 import { composeAi } from './inbox-ai.js';
+import { shareAvailability } from './calendar-ui.js';
 
 const EMAIL_RE = /^[^\s@<>(),;:"[\]]+@[^\s@<>(),;:"[\]]+\.[^\s@<>(),;:"[\]]+$/;
 const AUTOSAVE_MS = 4000;
@@ -413,6 +414,32 @@ export async function openCompose(opts, ctx) {
     sel.removeAllRanges();
     sel.addRange(r);
   };
+  const insertAtCaret = (text) => {
+    editor.focus();
+    if (!state.rich) {
+      editor.setRangeText(text, editor.selectionStart, editor.selectionEnd, 'end');
+      return;
+    }
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !editor.contains(sel.anchorNode)) putCaretAtStart();
+    // insertText keeps Ctrl+Z working (insertHTML would add inline styles the CSP blocks).
+    document.execCommand('insertText', false, text);
+  };
+  /** Share availability: the owner's next free times as plain text, at the caret. */
+  async function insertAvailability() {
+    const sel = window.getSelection();
+    const range = state.rich && sel && sel.rangeCount && editor.contains(sel.anchorNode) ? sel.getRangeAt(0).cloneRange() : null;
+    const text = await shareAvailability(ui);
+    if (!text) return;
+    if (range) {
+      editor.focus();
+      const s2 = window.getSelection();
+      s2.removeAllRanges();
+      s2.addRange(range);
+    }
+    insertAtCaret(`${text}\n`);
+    changed();
+  }
   const aiTools = composeAi({
     h,
     api,
@@ -433,17 +460,7 @@ export async function openCompose(opts, ctx) {
       else editor.value = text;
       editor.focus();
     },
-    insertText: (text) => {
-      editor.focus();
-      if (!state.rich) {
-        editor.setRangeText(text, editor.selectionStart, editor.selectionEnd, 'end');
-        return;
-      }
-      const sel = window.getSelection();
-      if (!sel || !sel.rangeCount || !editor.contains(sel.anchorNode)) putCaretAtStart();
-      // insertText keeps Ctrl+Z working (insertHTML would add inline styles the CSP blocks).
-      document.execCommand('insertText', false, text);
-    },
+    insertText: insertAtCaret,
   });
 
   // ---- snippets (";" trigger) ----
@@ -673,6 +690,7 @@ export async function openCompose(opts, ctx) {
       sendBtn,
       h('button', { type: 'button', class: 'btn small', text: 'Attach…', onclick: () => fileInput.click() }),
       fileInput,
+      ctx.online() ? h('button', { type: 'button', class: 'btn small', text: 'Share availability…', title: 'Insert your next free times', onclick: () => insertAvailability() }) : null,
       h(
         'div',
         { class: 'opts' },

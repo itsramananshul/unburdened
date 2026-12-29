@@ -9,6 +9,7 @@ import { matchSnippets } from './inbox-snippets.js';
 import { openCompose } from './inbox-compose.js';
 import { buttonName, labelFor, nodes, overflowPlan } from './inbox-dom.js';
 import { askPanel, threadAi } from './inbox-ai.js';
+import { agendaStrip, instantEvent, inviteCard, isCalendarAttachment } from './calendar-ui.js';
 
 const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
 const QUEUE_KEY = 'ub-inbox-queue';
@@ -52,6 +53,7 @@ const ICONS = {
   clip: 'M8 12l6-6a3 3 0 014 4l-8 8a5 5 0 01-7-7l7-7',
   inboxZero: 'M4 13l3-8h10l3 8v6H4zM4 13h5l1 2h4l1-2h5M9 9l2 2 4-4',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
+  event: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M12 13v5M9.5 15.5h5',
 };
 function icon(name, label) {
   const svg = document.createElementNS(SVG_NS, 'svg');
@@ -275,6 +277,13 @@ export async function mountInbox(root, params, ui) {
     if (opts.sticky !== true) timer = setTimeout(close, opts.ms || (opts.kind === 'bad' ? 9000 : opts.actions ? 8000 : 4000));
     return { el, close, set: (t) => (span.textContent = t) };
   }
+
+  // Calendar pieces: the "Today" strip, invitation cards and Instant Event.
+  const calCtx = { h, api, busy: ui.busy, onCalendarChanged: () => agenda.refresh() };
+  const agenda = agendaStrip(calCtx);
+  const agendaTimer = setInterval(() => {
+    if (!document.hidden) void agenda.refresh();
+  }, 300_000);
 
   // ---------- state ----------
   const state = {
@@ -538,6 +547,7 @@ export async function mountInbox(root, params, ui) {
     // Inbox settings is in the main menu; it is not repeated here.
     foldersEl.replaceChildren(
       ...nodes(
+        agenda.el,
         h('div', null, h('h2', { text: 'Folders' }), h('ul', null, folderLinks)),
         labelLinks.length ? h('div', null, h('h2', { text: 'Labels' }), h('ul', null, labelLinks)) : null,
       ),
@@ -935,7 +945,8 @@ export async function mountInbox(root, params, ui) {
       { key: 'reply', icon: 'reply', label: 'Reply', keys: 'r', run: () => compose({ mode: 'reply', emailId: last.id }), priority: 95 },
       { key: 'replyAll', icon: 'replyAll', label: 'Reply all', keys: 'a', run: () => compose({ mode: 'replyAll', emailId: last.id }), priority: 85 },
       { key: 'forward', icon: 'forward', label: 'Forward', keys: 'f', run: () => compose({ mode: 'forward', emailId: last.id }), priority: 80 },
-    ]);
+      thread.offline ? null : { key: 'event', icon: 'event', label: 'Instant Event', keys: 'shift+e', run: () => instantEvent(calCtx, thread.threadId), priority: 25 },
+    ].filter(Boolean));
     const labelChips = (item ? item.labels : []).map((kw) => {
       const l = labelFor(kw, state.boot.labels);
       const dot = h('span', { class: 'dot', 'aria-hidden': 'true' });
@@ -1043,7 +1054,8 @@ export async function mountInbox(root, params, ui) {
       m.canUnsubscribe ? h('button', { type: 'button', class: 'btn small ghost', text: 'Unsubscribe…', onclick: () => doUnsubscribe(m) }) : null,
       m.receiptRequested && !m.fromMe ? h('span', { class: 'muted small', text: 'The sender asked for a read receipt. None is sent.' }) : null,
     );
-    article.append(...nodes(headEl, body, atts, foot));
+    const invite = state.online && m.attachments.some(isCalendarAttachment) ? inviteCard(calCtx, m) : null;
+    article.append(...nodes(headEl, invite, body, atts, foot));
     function loadBody(images) {
       article.dataset.loaded = '1';
       if (!m.hasHtml) {
@@ -1541,6 +1553,7 @@ export async function mountInbox(root, params, ui) {
     items.push({ title: 'Show starred', hint: 'Search', run: () => go({ q: 'is:starred' }) });
     items.push({ title: 'Show mail with attachments', hint: 'Search', run: () => go({ q: 'has:attachment' }) });
     if (state.thread && state.threadAi) items.push({ title: 'Summarize this conversation', hint: 'AI', run: () => state.threadAi && state.threadAi.summarize() });
+    items.push({ title: 'Open Calendar', hint: 'Calendar', run: () => (window.location.hash = '#/calendar') });
     items.push({ title: 'Inbox settings', hint: 'Settings', run: () => (window.location.hash = '#/mail-settings') });
     items.push({ title: 'Scheduled sends', hint: 'Settings', run: () => (window.location.hash = '#/mail-settings?section=scheduled') });
     items.push({ title: 'Read status and recent opens', hint: 'Settings', run: () => (window.location.hash = '#/mail-settings?section=read-status') });
@@ -1699,6 +1712,13 @@ export async function mountInbox(root, params, ui) {
         const m = roleBox('sent');
         return m ? go({ mailbox: m.id }) : notify('There is no Sent folder.');
       }
+      case 'go-calendar':
+        window.location.hash = '#/calendar';
+        return undefined;
+      case 'instant-event':
+        if (!state.thread) return notify('Open a conversation first.');
+        if (state.thread.offline) return notify('Instant Event needs a connection.');
+        return instantEvent(calCtx, state.thread.threadId);
       case 'go-drafts': {
         const m = roleBox('drafts');
         return m ? go({ mailbox: m.id }) : notify('There is no Drafts folder.');
@@ -1852,6 +1872,7 @@ export async function mountInbox(root, params, ui) {
     if (!state.online || !('EventSource' in window)) return;
     const es = new EventSource('/api/mail/events');
     es.addEventListener('changed', () => scheduleRefresh());
+    es.addEventListener('calendar', () => agenda.refresh());
     es.addEventListener('send', (ev) => {
       try {
         const d = JSON.parse(ev.data);
@@ -1920,6 +1941,7 @@ export async function mountInbox(root, params, ui) {
   try {
     await loadBoot();
   } catch (err) {
+    clearInterval(agendaTimer);
     document.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('online', onOnline);
     window.removeEventListener('offline', onOffline);
@@ -1945,6 +1967,7 @@ export async function mountInbox(root, params, ui) {
     /** Called by the router when leaving the inbox. */
     cleanup() {
       state.destroyed = true;
+      clearInterval(agendaTimer);
       stopLive();
       clearTimeout(state.refreshTimer);
       document.removeEventListener('keydown', onKeyDown);

@@ -89,7 +89,7 @@ test('reading pane: no append/replaceChildren call can put "null" on the page', 
   }
   // The two spots that printed "null" under a plain-text message.
   const inbox = read('inbox.js');
-  assert.match(inbox, /article\.append\(\.\.\.nodes\(headEl, body, atts, foot\)\)/);
+  assert.match(inbox, /article\.append\(\.\.\.nodes\(headEl, invite, body, atts, foot\)\)/);
   assert.match(inbox, /body\.replaceChildren\(\s*\.\.\.nodes\(\s*h\('div', \{ class: 'ib-text' \}/);
 });
 
