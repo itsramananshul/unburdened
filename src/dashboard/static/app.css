@@ -77,6 +77,10 @@ code, .mono { font-family: var(--mono); font-size: 0.88em; overflow-wrap: anywhe
 [hidden] { display: none !important; }
 
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+/* Page headings get focus after navigation so screen readers announce the page; that focus
+   shows no ring unless the owner is moving around with the Tab key. */
+h1[tabindex="-1"]:focus { outline: none; }
+html[data-input="tab"] h1[tabindex="-1"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .skip-link {
   position: absolute; left: 12px; top: -48px; z-index: 50;

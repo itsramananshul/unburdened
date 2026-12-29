@@ -302,6 +302,13 @@ async function route(first) {
 }
 
 window.addEventListener('hashchange', () => route(false));
+// Which input moved focus last: the heading focus after navigation shows a ring only for Tab.
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') document.documentElement.dataset.input = 'tab';
+}, true);
+document.addEventListener('pointerdown', () => {
+  document.documentElement.dataset.input = 'pointer';
+}, true);
 document.getElementById('signout').addEventListener('click', async (e) => {
   if (dirty && !window.confirm('You have unsaved changes. Sign out anyway?')) return;
   dirty = false;
