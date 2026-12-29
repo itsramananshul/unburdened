@@ -245,6 +245,77 @@ export class InboxService {
     return this.client.call(method, { accountId: await this.accountId(), ...args }, using);
   }
 
+  // ---------- for the calendar (src/calendar/service.ts builds and checks every request) ----------
+
+  /** One JMAP call in the mail account. */
+  async jmapCall(method: string, args: JmapRecord, using: string[]): Promise<JmapRecord> {
+    return this.call(method, args, using);
+  }
+
+  async jmapSession(): Promise<{ capabilities: Record<string, unknown>; accountCapabilities: Record<string, unknown>; accountId: string }> {
+    const session = await this.client.getSession();
+    const accountId = await this.accountId();
+    const account = ((session as unknown as JmapRecord).accounts ?? {})[accountId] as JmapRecord | undefined;
+    return {
+      capabilities: (session.capabilities ?? {}) as Record<string, unknown>,
+      accountCapabilities: (account?.accountCapabilities ?? {}) as Record<string, unknown>,
+      accountId,
+    };
+  }
+
+  /** Download a blob of the account (no attachment check: callers check ownership first). */
+  async downloadRaw(blobId: string, opts: { type: string; name: string; maxBytes: number }): Promise<Uint8Array> {
+    return (await this.client.downloadBlob(blobId, opts)).data;
+  }
+
+  clock(): number {
+    return this.now();
+  }
+
+  notify(event: string, data: unknown): void {
+    this.emit(event, data);
+  }
+
+  /** The messages of a thread with their addresses and attachments (for the invite card and Instant Event). */
+  async threadMessagesForCalendar(threadIdRaw: unknown): Promise<Array<{ id: string; subject: string; from: EmailAddress[]; to: EmailAddress[]; cc: EmailAddress[]; receivedAt: string | null; text: string; attachments: Array<{ blobId: string; name: string; type: string; size: number }> }>> {
+    const threadId = checkId(threadIdRaw, 'thread id');
+    const t = await this.call('Thread/get', { ids: [threadId] });
+    const entry = ((Array.isArray(t.list) ? t.list : []) as JmapRecord[]).find((x) => x.id === threadId);
+    if (!entry) throw new InboxError(404, 'Thread not found');
+    const ids: string[] = (Array.isArray(entry.emailIds) ? entry.emailIds.map(String) : []).slice(-30);
+    const emails = await this.fullEmails(ids);
+    emails.sort((a, b) => (Date.parse(a.receivedAt ?? '') || 0) - (Date.parse(b.receivedAt ?? '') || 0));
+    return emails.map((e) => ({
+      id: String(e.id),
+      subject: typeof e.subject === 'string' ? e.subject : '',
+      from: addr(e.from),
+      to: addr(e.to),
+      cc: addr(e.cc),
+      receivedAt: typeof e.receivedAt === 'string' ? e.receivedAt : null,
+      text: this.bodyText(e),
+      attachments: this.attachmentsOf(e).map((a) => ({ blobId: a.blobId, name: a.name, type: a.type, size: a.size })),
+    }));
+  }
+
+  /** The attachments of one email, with its sender (for invitations). */
+  async emailForCalendar(emailIdRaw: unknown): Promise<{ id: string; threadId: string | null; subject: string; from: EmailAddress[]; to: EmailAddress[]; cc: EmailAddress[]; messageId: string[]; references: string[]; attachments: Array<{ blobId: string; name: string; type: string; size: number }> }> {
+    const emailId = checkId(emailIdRaw, 'email id');
+    const got = await this.call('Email/get', { ids: [emailId], properties: ['id', 'threadId', 'subject', 'from', 'to', 'cc', 'messageId', 'references', 'attachments'] });
+    const e = ((Array.isArray(got.list) ? got.list : []) as JmapRecord[])[0];
+    if (!e) throw new InboxError(404, 'Email not found');
+    return {
+      id: String(e.id),
+      threadId: typeof e.threadId === 'string' ? e.threadId : null,
+      subject: typeof e.subject === 'string' ? e.subject : '',
+      from: addr(e.from),
+      to: addr(e.to),
+      cc: addr(e.cc),
+      messageId: (Array.isArray(e.messageId) ? e.messageId : []).map(String),
+      references: (Array.isArray(e.references) ? e.references : []).map(String),
+      attachments: this.attachmentsOf(e).map((a) => ({ blobId: a.blobId, name: a.name, type: a.type, size: a.size })),
+    };
+  }
+
   // ---------- live updates ----------
 
   private startWatching(): void {

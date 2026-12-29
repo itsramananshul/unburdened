@@ -26,6 +26,7 @@ import {
 } from './auth.ts';
 import type { Supervisor } from './supervisor.ts';
 import { handleMailRoute, handlePixel, type MailRouteDeps } from '../inbox/routes.ts';
+import { handleCalendarRoute } from '../calendar/routes.ts';
 
 export const STATIC_DIR = fileURLToPath(new URL('./static/', import.meta.url));
 const MAX_BODY_BYTES = 512 * 1024;
@@ -233,6 +234,7 @@ export async function startDashboard(opts: DashboardOptions): Promise<DashboardH
     if (!path.startsWith('/api/')) return sendJson(res, 404, { error: 'Not found.' });
 
     if (path.startsWith('/api/mail/') && (await handleMailRoute(req, res, method, url, mailDeps()))) return;
+    if (path.startsWith('/api/calendar/') && (await handleCalendarRoute(req, res, method, url, mailDeps()))) return;
 
     const route = `${method} ${path}`;
     const host = typeof req.headers.host === 'string' ? req.headers.host : null;
