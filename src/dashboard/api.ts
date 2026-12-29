@@ -11,6 +11,9 @@ import { OpenAiProvider } from '../classify/provider.ts';
 import type { WorkerContext } from '../worker/context.ts';
 import { buildContext } from '../worker/setup.ts';
 import { undoRun } from '../worker/undo.ts';
+import { describeStep, STEP_TYPES, validateWorkflow, WorkflowError } from '../workflows/model.ts';
+import { DRY_RUN_MAX, dryRunWorkflow, undoWorkflowRun } from '../workflows/run.ts';
+import { workflowStoreFor, type WorkflowRow } from '../workflows/store.ts';
 import { buildActivity } from './activity.ts';
 import { starterConfig, validateRawConfig, writeConfigAtomic, type RawConfig } from './config-file.ts';
 import { previewInbox, PREVIEW_MAX } from './preview.ts';
@@ -92,6 +95,7 @@ export class DashboardApi {
     } catch (err) {
       throw new ApiError(409, this.sup.redact((err as Error).message));
     }
+    ctx.sends = () => this.sup.sendRuntime();
     try {
       return await fn(ctx);
     } finally {
@@ -440,6 +444,17 @@ export class DashboardApi {
   }
 
   async undo(runId: number): Promise<Record<string, unknown>> {
+    // A workflow run is undone as a whole, so its held sends are cancelled too.
+    const store = this.sup.openStore();
+    let workflowRunId: number | null = null;
+    if (store) {
+      try {
+        if (store.getRun(runId)?.kind === 'workflow') workflowRunId = workflowStoreFor(store).getRunByWorkerRun(runId)?.id ?? null;
+      } finally {
+        store.close();
+      }
+    }
+    if (workflowRunId !== null) return this.undoWorkflowRun(workflowRunId);
     try {
       const res = await this.withContext((ctx) => undoRun(ctx, runId));
       return {
@@ -453,6 +468,111 @@ export class DashboardApi {
       };
     } catch (err) {
       if (err instanceof ApiError) throw err;
+      throw new ApiError(409, this.sup.redact((err as Error).message));
+    }
+  }
+
+  // ---------- workflows ----------
+
+  private withWorkflows<T>(fn: (w: ReturnType<typeof workflowStoreFor>, cfg: NonNullable<Supervisor['config']>) => T): T {
+    const cfg = this.sup.config;
+    const store = this.sup.openStore();
+    if (!cfg || !store) throw new ApiError(409, 'Finish the setup first: the config is not valid yet.');
+    try {
+      return fn(workflowStoreFor(store), cfg);
+    } catch (err) {
+      if (err instanceof WorkflowError) throw new ApiError(err.status, err.message);
+      throw err;
+    } finally {
+      store.close();
+    }
+  }
+
+  private workflowView(cfg: NonNullable<Supervisor['config']>, w: WorkflowRow): Record<string, unknown> {
+    return { ...w, stepTexts: w.steps.map((s) => describeStep(cfg, s)) };
+  }
+
+  workflows(): Record<string, unknown> {
+    return this.withWorkflows((w, cfg) => ({
+      workflows: w.list().map((x) => this.workflowView(cfg, x)),
+      runs: w.listRuns(50).map((r) => ({ ...r, error: r.error ? this.sup.redact(r.error) : null })),
+      options: {
+        stepTypes: STEP_TYPES,
+        labels: [...cfg.labelIndex.defs.values()].map((d) => ({ id: d.id, name: d.name })),
+        rules: cfg.rules.map((r) => ({ id: r.id, note: r.note ?? '' })),
+        snooze: { enabled: cfg.snooze.enabled, options: cfg.snooze.options.map((o) => ({ id: o.id, name: o.name })) },
+        sending: this.sup.sendRuntime() !== null,
+        undoSendSeconds: cfg.agent.undoSendSeconds,
+        workerRunning: this.sup.workerRunning,
+        dryRunMax: DRY_RUN_MAX,
+      },
+    }));
+  }
+
+  saveWorkflow(id: number | null, body: Record<string, unknown>): Record<string, unknown> {
+    return this.withWorkflows((w, cfg) => {
+      const input = validateWorkflow(cfg, body);
+      const row = id === null ? w.insert(input, Date.now()) : w.update(id, input, Date.now());
+      if (!row) throw new ApiError(404, 'This workflow was not found.');
+      return { workflow: this.workflowView(cfg, row) };
+    });
+  }
+
+  setWorkflowFlag(id: number, flag: 'approved' | 'enabled', body: Record<string, unknown>): Record<string, unknown> {
+    if (typeof body[flag] !== 'boolean') throw new ApiError(400, `Send ${flag}: true or false.`);
+    return this.withWorkflows((w, cfg) => {
+      const row = flag === 'approved' ? w.setApproved(id, body[flag] as boolean, Date.now()) : w.setEnabled(id, body[flag] as boolean, Date.now());
+      if (!row) throw new ApiError(404, 'This workflow was not found.');
+      return { workflow: this.workflowView(cfg, row) };
+    });
+  }
+
+  deleteWorkflow(id: number): Record<string, unknown> {
+    return this.withWorkflows((w) => {
+      if (!w.delete(id)) throw new ApiError(404, 'This workflow was not found.');
+      return { ok: true };
+    });
+  }
+
+  async dryRunWorkflow(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const cfg = this.sup.config;
+    if (!cfg) throw new ApiError(409, 'Finish the setup first: the config is not valid yet.');
+    const n = typeof body.limit === 'number' && Number.isInteger(body.limit) ? body.limit : 20;
+    if (n < 1 || n > DRY_RUN_MAX) throw new ApiError(400, `Choose between 1 and ${DRY_RUN_MAX} emails.`);
+    let input;
+    try {
+      input = validateWorkflow(cfg, body.workflow);
+    } catch (err) {
+      if (err instanceof WorkflowError) throw new ApiError(err.status, err.message);
+      throw err;
+    }
+    const id = typeof body.id === 'number' && Number.isInteger(body.id) ? body.id : undefined;
+    const approved = id !== undefined ? this.withWorkflows((w) => w.get(id)?.approved ?? false) : false;
+    try {
+      return { ...(await this.withContext((ctx) => dryRunWorkflow(ctx, { ...input, ...(id !== undefined ? { id } : {}), approved }, n))), nothingChanged: true };
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+      throw new ApiError(502, this.sup.redact(`The dry run failed: ${(err as Error).message}`));
+    }
+  }
+
+  async undoWorkflowRun(workflowRunId: number): Promise<Record<string, unknown>> {
+    try {
+      const res = await this.withContext((ctx) => undoWorkflowRun(ctx, workflowRunId));
+      return {
+        ok: (res.undo?.failed.length ?? 0) === 0,
+        workflowRunId: res.workflowRunId,
+        cancelledSends: res.cancelledSends,
+        alreadySent: res.alreadySent,
+        cancelledSnoozes: res.cancelledSnoozes,
+        restored: res.restored,
+        notes: res.notes.map((n) => this.sup.redact(n)),
+        skipped: (res.undo?.skipped ?? []).map((s) => ({ emailId: s.emailId, reason: s.reason })),
+        failed: (res.undo?.failed ?? []).map((f) => ({ emailId: f.emailId, error: this.sup.redact(f.error) })),
+      };
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+      if (err instanceof WorkflowError) throw new ApiError(err.status, err.message);
       throw new ApiError(409, this.sup.redact((err as Error).message));
     }
   }

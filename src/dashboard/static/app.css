@@ -321,3 +321,8 @@ dialog .row { justify-content: flex-end; margin-top: 16px; }
 .signin-brand .brand-mark { width: 44px; height: 44px; }
 .signin-brand h1 { font-size: 1.6rem; }
 .tagline { color: var(--muted); font-size: 1rem; }
+
+/* ---------- workflows ---------- */
+.editor-row .row-head select.wf-type { width: auto; flex: 1 1 200px; max-width: 320px; }
+.wf-dry { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
+.wf-dry input { width: 8rem; }

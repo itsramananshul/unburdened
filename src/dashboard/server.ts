@@ -260,6 +260,26 @@ export async function startDashboard(opts: DashboardOptions): Promise<DashboardH
       case 'POST /api/agent-token':
         await readJson(req);
         return sendJson(res, 200, await api.createAgentToken());
+      case 'GET /api/workflows':
+        return sendJson(res, 200, api.workflows());
+      case 'POST /api/workflows':
+        return sendJson(res, 200, api.saveWorkflow(null, await readJson(req)));
+      case 'POST /api/workflows/dry-run':
+        return sendJson(res, 200, await api.dryRunWorkflow(await readJson(req)));
+    }
+    const wf = /^POST \/api\/workflows\/(\d{1,12})(?:\/(approve|enable|delete))?$/.exec(route);
+    if (wf) {
+      const body = await readJson(req);
+      const id = Number(wf[1]);
+      if (wf[2] === 'approve') return sendJson(res, 200, api.setWorkflowFlag(id, 'approved', body));
+      if (wf[2] === 'enable') return sendJson(res, 200, api.setWorkflowFlag(id, 'enabled', body));
+      if (wf[2] === 'delete') return sendJson(res, 200, api.deleteWorkflow(id));
+      return sendJson(res, 200, api.saveWorkflow(id, body));
+    }
+    const wfUndo = /^POST \/api\/workflows\/runs\/(\d{1,12})\/undo$/.exec(route);
+    if (wfUndo) {
+      await readJson(req);
+      return sendJson(res, 200, await api.undoWorkflowRun(Number(wfUndo[1])));
     }
     const undo = /^POST \/api\/runs\/(\d{1,12})\/undo$/.exec(route);
     if (undo) {

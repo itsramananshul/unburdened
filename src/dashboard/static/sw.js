@@ -18,6 +18,7 @@ const SHELL = [
   '/assets/inbox-queue.js',
   '/assets/inbox-snippets.js',
   '/assets/inbox-settings.js',
+  '/assets/workflows.js',
   '/assets/favicon.svg',
 ];
 

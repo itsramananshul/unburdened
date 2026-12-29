@@ -238,6 +238,7 @@ const PAGES = {
   connections: { title: 'Connections', render: pageConnections },
   sorting: { title: 'Sorting', render: pageSorting },
   features: { title: 'AI features', render: pageFeatures },
+  workflows: { title: 'Workflows', render: pageWorkflows },
   preview: { title: 'Preview', render: pagePreview },
   activity: { title: 'Activity', render: pageActivity },
 };
@@ -332,6 +333,16 @@ const inboxHelpers = () => ({ h, api, toast, busy, confirmDialog, when, banner, 
 async function pageInbox(root, params) {
   const mod = await import('/assets/inbox.js');
   return mod.mountInbox(root, params, inboxHelpers());
+}
+
+// ---------------------------------------------------------------- Workflows (ES module, loaded on demand)
+
+async function pageWorkflows(root) {
+  const mod = await import('/assets/workflows.js');
+  const setDirty = (v) => {
+    dirty = !!v;
+  };
+  return mod.mountWorkflows(root, { ...inboxHelpers(), choiceGroup, pill, setDirty });
 }
 
 async function pageMailSettings(root, params) {
@@ -1441,6 +1452,7 @@ const RUN_WORDS = {
   followup: 'Follow-up',
   briefing: 'Daily briefing',
   webhook: 'Webhook',
+  workflow: 'Workflow',
 };
 
 async function pageActivity(root) {
