@@ -250,14 +250,26 @@ export async function mountCalendar(root, params, ui) {
           void openEditor(ctx, { cal, initial: newEventTimes(d, mins - 15, cal.settings.meetingMinutes), onSaved: () => load() });
         },
       });
-      for (const it of layoutDay(evs, d)) {
+      const laid = layoutDay(evs, d);
+      for (const it of laid) {
         const ev = it.ev;
-        const b = eventButton(ev, 'block', [h('span', { class: 'name', text: ev.title || '(no title)' }), h('span', { class: 'time', text: `${timeText(ev.startLocal)} – ${timeText(ev.endLocal)}` }), ev.location ? h('span', { class: 'where', text: ev.location }) : null]);
+        const short = it.end - it.start < 45;
+        const name = ev.title || '(no title)';
+        const times = `${timeText(ev.startLocal)} – ${timeText(ev.endLocal)}`;
+        const b = eventButton(ev, 'block', [h('span', { class: 'name', text: name }), h('span', { class: 'time', text: short ? timeText(ev.startLocal) : times }), ev.location ? h('span', { class: 'where', text: ev.location }) : null]);
         b.style.top = `${(it.start / 60) * HOUR_PX}px`;
-        b.style.height = `${Math.max(18, ((it.end - it.start) / 60) * HOUR_PX - 2)}px`;
-        b.style.left = `${(it.col / it.cols) * 100}%`;
-        b.style.width = `calc(${100 / it.cols}% - 4px)`;
-        if (it.end - it.start < 45) b.classList.add('short');
+        b.style.height = `${Math.max(20, ((it.end - it.start) / 60) * HOUR_PX - 2)}px`;
+        // Overlapping events sit side by side. Where one starts half an hour or more after the
+        // other, they lie partly on top of each other instead: both names stay readable.
+        const clash = laid.filter((o) => o !== it && o.start < it.end && o.end > it.start);
+        const right = clash.filter((o) => o.col > it.col);
+        const before = clash.filter((o) => o.col < it.col);
+        const from = before.length && before.every((o) => o.start <= it.start - 30) ? it.col - 0.4 : it.col;
+        const to = right.length === 0 ? it.cols : right.every((o) => o.start >= it.start + 30) ? Math.min(it.cols, it.col + 1.7) : it.col + 1;
+        b.style.left = `${(from / it.cols) * 100}%`;
+        b.style.width = `calc(${((to - from) / it.cols) * 100}% - 4px)`;
+        b.title = `${name}, ${times}`;
+        if (short) b.classList.add('short');
         col.append(b);
       }
       if (d === todayStr) {

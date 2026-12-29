@@ -654,9 +654,14 @@ export function inviteCard(ctx, message) {
     el.replaceChildren(
       ...nodes(
         h('div', { class: 'cal-invite-head' }, h('strong', { text: r.method === 'cancel' ? `Cancelled: ${ev.title || 'Event'}` : ev.title || 'Invitation' }), r.myStatus && r.myStatus !== 'needs-action' ? h('span', { class: `pill ${r.myStatus === 'accepted' ? 'ok' : r.myStatus === 'declined' ? 'bad' : 'warn'}`, text: STATUS_WORDS[r.myStatus] || r.myStatus }) : null),
-        h('p', { class: 'cal-when-text', text: whenText(ev) }),
-        ev.location ? h('p', { class: 'small' }, h('span', { class: 'muted', text: 'Where: ' }), linkOrText(h, ev.location)) : null,
-        ev.organizer ? h('p', { class: 'small' }, h('span', { class: 'muted', text: 'Organizer: ' }), h('span', { text: ev.organizer.name ? `${ev.organizer.name} <${ev.organizer.email}>` : ev.organizer.email })) : null,
+        h(
+          'dl',
+          { class: 'kv' },
+          h('dt', { text: 'When' }),
+          h('dd', { text: whenText(ev) }),
+          ev.location ? [h('dt', { text: 'Where' }), h('dd', null, linkOrText(h, ev.location))] : null,
+          ev.organizer ? [h('dt', { text: 'Organizer' }), h('dd', { text: ev.organizer.name ? `${ev.organizer.name} <${ev.organizer.email}>` : ev.organizer.email })] : null,
+        ),
         r.conflicts && r.conflicts.length
           ? h('p', { class: 'small cal-conflict', role: 'note' }, h('span', { text: 'Overlaps with: ' }), r.conflicts.map((c, i) => h('span', { text: `${i ? ', ' : ''}${c.title || '(no title)'}${c.allDay ? '' : ` (${timeText(c.startLocal)} – ${timeText(c.endLocal)})`}` })))
           : null,
@@ -672,11 +677,11 @@ export function inviteCard(ctx, message) {
 
 // ---------------------------------------------------------------- agenda strip
 
-/** "Today" in the inbox's side column. Returns { el, refresh }. */
+/** "Today" in the inbox's drawer. Returns { el, refresh }. */
 export function agendaStrip(ctx) {
   const { h, api } = ctx;
   const list = h('ul', { class: 'cal-agenda-list' });
-  const head = h('h2', null, h('a', { href: '#/calendar', text: 'Today' }));
+  const head = h('h2', { class: 'nav-title' }, h('a', { href: '#/calendar', text: 'Today' }));
   const el = h('section', { class: 'cal-agenda', 'aria-label': "Today's agenda", hidden: true }, head, list);
   async function refresh() {
     let r;
