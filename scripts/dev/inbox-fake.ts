@@ -19,6 +19,7 @@ import { agentRawConfig, TEST_JMAP_PASS_ENV, TEST_JMAP_USER_ENV } from '../../te
 import type { FakeAgentProvider, FakeRespondContext, FakeTurnSpec } from '../../src/agent/fake-provider.ts';
 import type { AgentRuntime } from '../../src/agent/runtime.ts';
 import { Store } from '../../src/store/store.ts';
+import { workflowStoreFor } from '../../src/workflows/store.ts';
 
 const ADMIN_PASSWORD = 'dev-inbox-password';
 const HOST = '127.0.0.1';
@@ -194,6 +195,18 @@ await sup.start();
     const runId = store.createRun({ kind: 'sync' });
     const claim = store.claimAutoDraft({ sourceEmailId: 'M2', threadKey: 'thread:T1', messageId: '<dev-draft@example.test>', toText: 'ann@example.test', subject: 'Re: Project kickoff', runId });
     if (claim) store.markAutoDraft(claim.id, { status: 'created', draftEmailId: devDraftId });
+    // One sample workflow, not approved: it only logs what it would do.
+    const wf = workflowStoreFor(store);
+    if (wf.list().length === 0) {
+      wf.insert(
+        {
+          name: 'Newsletters out of the way',
+          trigger: { labels: ['newsletters'], rules: [] },
+          steps: [{ type: 'mark_read' }, { type: 'archive' }, { type: 'forward', to: ['reading-list@example.test'], note: 'For later.' }],
+        },
+        Date.now(),
+      );
+    }
   } finally {
     store.close();
   }
