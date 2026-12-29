@@ -1,5 +1,5 @@
-// The inbox: folders, split tabs, a virtualized thread list, the reading pane, compose, the
-// command palette and keyboard shortcuts. Mail content is never put on the page as HTML: text
+// The inbox: split tabs in the top bar, folders in the drawer, a virtualized thread list, the
+// open conversation, compose, the command palette and keyboard shortcuts. Mail content is never put on the page as HTML: text
 // goes in with textContent, and HTML bodies load in a sandboxed iframe (no scripts) from
 // /api/mail/body, which the server sanitizes and serves with its own strict CSP.
 
@@ -7,8 +7,9 @@ import { BINDINGS, displayKeys, eventStep, lookup } from './inbox-keys.js';
 import { enqueue, replayPlan, requestFor } from './inbox-queue.js';
 import { matchSnippets } from './inbox-snippets.js';
 import { openCompose } from './inbox-compose.js';
-import { buttonName, labelFor, nodes, overflowPlan } from './inbox-dom.js';
+import { buttonName, labelFor, labelPill, nodes, overflowPlan, tintFor } from './inbox-dom.js';
 import { askPanel, threadAi } from './inbox-ai.js';
+import { closePicker, keyCaps, openPicker } from './picker.js';
 import { agendaStrip, instantEvent, inviteCard, isCalendarAttachment } from './calendar-ui.js';
 
 const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
@@ -34,7 +35,6 @@ const ACTION_WORDS = {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const ICONS = {
-  search: 'M11 4a7 7 0 105.2 11.7L20 19.5M11 4a7 7 0 010 14',
   archive: 'M4 7h16M5 7l1 12h12l1-12M9 11h6M4 4h16v3H4z',
   trash: 'M5 7h14M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
   spam: 'M12 3l9 16H3zM12 10v4M12 17v.5',
@@ -48,10 +48,8 @@ const ICONS = {
   replyAll: 'M8 8l-5 5 5 5M13 8l-5 5 5 5M8 13h7a6 6 0 016 6',
   forward: 'M14 8l6 5-6 5M20 13H10a6 6 0 00-6 6',
   back: 'M15 5l-7 7 7 7',
-  menu: 'M4 7h16M4 12h16M4 17h16',
-  compose: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4',
+  check: 'M5 12.5l4.5 4.5L19 7.5',
   clip: 'M8 12l6-6a3 3 0 014 4l-8 8a5 5 0 01-7-7l7-7',
-  inboxZero: 'M4 13l3-8h10l3 8v6H4zM4 13h5l1 2h4l1-2h5M9 9l2 2 4-4',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
   event: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M12 13v5M9.5 15.5h5',
 };
@@ -60,7 +58,7 @@ function icon(name, label) {
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', name === 'more' ? '3.2' : '1.8');
+  svg.setAttribute('stroke-width', name === 'more' ? '3' : '1.6');
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   if (label) {
@@ -103,27 +101,6 @@ function addrList(list) {
   return (list || []).map((a) => (a.name ? `${a.name} <${a.email}>` : a.email)).join(', ');
 }
 const isTyping = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
-
-/** Simple fuzzy score: all query characters in order; earlier and tighter matches score higher. */
-export function fuzzyScore(text, query) {
-  const t = text.toLowerCase();
-  const q = query.toLowerCase().trim();
-  if (!q) return 1;
-  const direct = t.indexOf(q);
-  if (direct >= 0) return 1000 - direct;
-  let ti = 0;
-  let score = 0;
-  let last = -1;
-  for (const ch of q) {
-    if (ch === ' ') continue;
-    const at = t.indexOf(ch, ti);
-    if (at < 0) return 0;
-    score += at === last + 1 ? 5 : 1;
-    last = at;
-    ti = at + 1;
-  }
-  return score;
-}
 
 /** Turn http(s) links in plain text into safe links; everything else stays text. */
 function linkify(text, h) {
@@ -246,7 +223,7 @@ function saveQueue(q) {
  * Returns { update(params), cleanup() } so the router can change the view without a rebuild.
  */
 export async function mountInbox(root, params, ui) {
-  const { h, api, confirmDialog } = ui;
+  const { h, api, confirmDialog, shell } = ui;
   hookSignout();
   root.classList.add('inbox-page');
 
@@ -300,6 +277,7 @@ export async function mountInbox(root, params, ui) {
     thread: null,
     threadCache: new Map(),
     undo: [],
+    tabTotals: new Map(),
     compose: null,
     online: navigator.onLine,
     queue: loadQueue(),
@@ -312,65 +290,32 @@ export async function mountInbox(root, params, ui) {
   };
 
   // ---------- layout ----------
+  // The shell's top bar shows `barEl` (tabs, a folder's name, or the open conversation's
+  // toolbar) and its drawer shows `foldersEl`. The list and the conversation share one place
+  // on the page; `.reading` says which one is on screen.
   const grid = h('div', { class: 'ib' });
-  const foldersEl = h('nav', { class: 'ib-folders', 'aria-label': 'Folders and labels', id: 'ib-folders' });
-  const searchInput = h('input', {
-    type: 'search',
-    id: 'ib-q',
-    name: 'q',
-    autocomplete: 'off',
-    spellcheck: 'false',
-    placeholder: 'Search, e.g. from:ann has:attachment…',
-    'aria-label': 'Search mail',
-    'aria-describedby': 'ib-q-help',
-    enterkeyhint: 'search',
-  });
-  const searchForm = h(
-    'form',
-    {
-      class: 'ib-search',
-      role: 'search',
-      onsubmit: (e) => {
-        e.preventDefault();
-        go({ q: searchInput.value.trim(), thread: null });
-        listEl.focus();
-      },
-    },
-    icon('search'),
-    searchInput,
-    h('p', { class: 'sr-only', id: 'ib-q-help', text: 'Words, or from:, to:, subject:, text:, in:folder, label:, before:YYYY-MM-DD, after:YYYY-MM-DD, has:attachment, is:unread. A minus in front excludes, e.g. -from:ann. Press Enter to search.' }),
-  );
-  const foldersToggle = h('button', {
-    type: 'button',
-    class: 'btn ghost small folders-toggle',
-    'aria-label': 'Show folders',
-    'aria-expanded': 'false',
-    'aria-controls': 'ib-folders',
-    onclick: () => {
-      const open = !grid.classList.contains('folders-open');
-      grid.classList.toggle('folders-open', open);
-      foldersToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-    },
-  });
-  foldersToggle.append(icon('menu'));
-  const composeBtn = h('button', { type: 'button', class: 'btn primary small', onclick: () => compose({ mode: 'new' }) }, icon('compose'), h('span', { text: 'Compose' }));
-  composeBtn.setAttribute('aria-keyshortcuts', 'C');
+  const barEl = h('div', { class: 'ib-bar' });
+  const foldersEl = h('div', { class: 'ib-folders' });
+  const searchInput = shell.searchInput;
   const tabsEl = h('nav', { class: 'ib-tabs', 'aria-label': 'Inbox tabs' });
   const statusEl = h('div', { class: 'ib-status', role: 'status', hidden: true });
   const listHeading = h('h1', { class: 'sr-only', tabindex: '-1', text: 'Inbox' });
   const spacer = h('div', { class: 'ib-spacer' });
   const listEl = h('div', { class: 'ib-list', role: 'listbox', tabindex: '0', 'aria-label': 'Conversations', 'aria-multiselectable': 'true' }, spacer);
-  const listCol = h(
-    'section',
-    { class: 'ib-listcol', 'aria-label': 'Conversation list' },
-    listHeading,
-    h('div', { class: 'ib-top' }, h('div', { class: 'row' }, foldersToggle, searchForm, composeBtn), tabsEl),
-    statusEl,
-    listEl,
-  );
-  const reader = h('section', { class: 'ib-reader', 'aria-label': 'Reading pane', tabindex: '-1' });
-  grid.append(foldersEl, listCol, reader);
+  const listCol = h('section', { class: 'ib-listcol', 'aria-label': 'Conversation list' }, listHeading, listEl);
+  const reader = h('section', { class: 'ib-reader', 'aria-label': 'Conversation' });
+  grid.append(statusEl, listCol, reader);
   root.replaceChildren(grid);
+  const labelDot = (l) => {
+    const d = h('span', { class: 'dot', 'aria-hidden': 'true' });
+    d.style.background = l.color || tintFor(l.name);
+    return d;
+  };
+  /** Focus what is on screen: the open conversation or the list. */
+  function focusMain() {
+    const h1 = grid.classList.contains('reading') ? reader.querySelector('h1') : null;
+    (h1 || listEl).focus({ preventScroll: true });
+  }
 
   // ---------- data ----------
   async function loadBoot() {
@@ -461,6 +406,7 @@ export async function mountInbox(root, params, ui) {
       state.loading = false;
     }
     renderList();
+    if (reset) void loadTabTotals();
   }
 
   /** Re-read the loaded part of the list (live update), keeping the cursor on the same thread. */
@@ -490,6 +436,7 @@ export async function mountInbox(root, params, ui) {
     } catch {
       /* the next change or poll tries again */
     }
+    void loadTabTotals();
     try {
       const b = await api('GET', '/api/mail/bootstrap');
       state.boot = b;
@@ -539,8 +486,7 @@ export async function mountInbox(root, params, ui) {
       );
     });
     const labelLinks = (b.labels || []).map((l) => {
-      const dot = h('span', { class: 'dot', 'aria-hidden': 'true' });
-      if (l.color) dot.style.background = l.color;
+      const dot = labelDot(l);
       const q = `label:"${l.name}"`;
       return h('li', null, h('a', { href: hrefFor({ q }), 'aria-current': v.q === q ? 'page' : null }, dot, h('span', { class: 'name', text: l.name })));
     });
@@ -548,18 +494,53 @@ export async function mountInbox(root, params, ui) {
     foldersEl.replaceChildren(
       ...nodes(
         agenda.el,
-        h('div', null, h('h2', { text: 'Folders' }), h('ul', null, folderLinks)),
-        labelLinks.length ? h('div', null, h('h2', { text: 'Labels' }), h('ul', null, labelLinks)) : null,
+        h('nav', { 'aria-label': 'Folders' }, h('h2', { class: 'nav-title', text: 'Folders' }), h('ul', { class: 'nav-list' }, folderLinks)),
+        labelLinks.length ? h('nav', { 'aria-label': 'Labels' }, h('h2', { class: 'nav-title', text: 'Labels' }), h('ul', { class: 'nav-list' }, labelLinks)) : null,
       ),
     );
   }
   function renderTabs() {
     const v = state.view;
-    const tabs = state.boot.tabs || [];
-    tabsEl.hidden = tabs.length < 2 && !v.mailbox && !v.q;
     tabsEl.replaceChildren(
-      ...tabs.map((t) => h('a', { href: hrefFor({ tab: t.id }), 'aria-current': !v.mailbox && !v.q && v.tab === t.id ? 'page' : null, text: t.name })),
+      ...(state.boot.tabs || []).map((t) =>
+        h('a', { href: hrefFor({ tab: t.id }), 'data-tab': t.id, 'aria-current': isInboxView() && v.tab === t.id ? 'page' : null }, h('span', { text: t.name }), h('span', { class: 'count' })),
+      ),
     );
+    showTotals();
+  }
+  /** Write the numbers after the tab names (or after the folder's name). */
+  function showTotals() {
+    if (isInboxView() && state.total !== null) state.tabTotals.set(state.view.tab, state.total);
+    for (const a of tabsEl.children) a.lastChild.textContent = state.tabTotals.get(a.dataset.tab) || '';
+    const own = barEl.querySelector('.ib-view-title .count');
+    if (own) own.textContent = state.total || '';
+  }
+  /** The totals of the tabs that are not open: one small request each, one after the other. */
+  async function loadTabTotals() {
+    if (!isInboxView() || !state.online) return;
+    for (const t of state.boot.tabs || []) {
+      if (t.id === state.view.tab) continue;
+      try {
+        const res = await api('GET', `/api/mail/threads?${new URLSearchParams({ tab: t.id, limit: '1' })}`);
+        if (state.destroyed) return;
+        state.tabTotals.set(t.id, res.total);
+      } catch {
+        return; // the numbers are a convenience only
+      }
+    }
+    showTotals();
+  }
+  /** The top bar over the list: the tabs, or the name of the folder, label or search. */
+  function renderBar() {
+    if (isInboxView() && tabsEl.children.length) {
+      barEl.replaceChildren(tabsEl);
+      // On a narrow screen the tabs scroll sideways: keep the open one in sight.
+      requestAnimationFrame(() => tabsEl.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+      return;
+    }
+    const back = h('button', { type: 'button', class: 'icon-btn tip', 'aria-label': 'Back to the inbox', 'data-tip': 'Back to the inbox', onclick: () => go({ tab: defaultTab() }) }, icon('back'));
+    barEl.replaceChildren(back, h('p', { class: 'ib-view-title' }, h('span', { class: 'name', text: viewTitle() }), h('span', { class: 'count' })));
+    return showTotals();
   }
 
   // ---------- URL ----------
@@ -603,34 +584,40 @@ export async function mountInbox(root, params, ui) {
       renderFolders();
       renderTabs();
       void loadList(true);
-      grid.classList.remove('folders-open');
-      foldersToggle.setAttribute('aria-expanded', 'false');
     }
     if (next.thread) {
       if (!state.thread || state.thread.threadId !== next.thread) await showThread(next.thread);
-    } else closeThread();
+    } else {
+      closeThread();
+      if (listChanged) listEl.focus({ preventScroll: true });
+    }
+    // "#/inbox?compose=new" (the Compose button on the other pages) opens an empty message.
+    if (p.get('compose') === 'new') {
+      history.replaceState(null, '', hrefFor(next));
+      await compose({ mode: 'new' });
+    }
   }
 
   // ---------- the list (virtualized) ----------
-  // The row height is measured from a hidden sample row, so the sender, subject and snippet
-  // lines always fit, whatever the text size (browser setting or zoom) and layout.
-  let rowMeasure = { key: '', px: 76 };
+  // The row height is measured from a hidden sample row, so the text always fits, whatever the
+  // text size (browser setting or zoom) and layout (one line, or two on a narrow screen).
+  let rowMeasure = { key: '', px: 40 };
   const rowHeight = () => {
     const key = `${getComputedStyle(document.documentElement).fontSize}|${window.matchMedia('(max-width: 860px)').matches ? 'n' : 'w'}`;
     if (rowMeasure.key === key) return rowMeasure.px;
     const probe = h(
       'div',
       { class: 'ib-row unread probe', 'aria-hidden': 'true' },
-      h('span', { class: 'unread-dot' }),
+      h('span', { class: 'lead' }),
       h('span', { class: 'who', text: 'Sample' }),
+      h('span', { class: 'line' }, h('span', { class: 'label-pill', text: 'Sample' }), h('span', { class: 'subj', text: 'Sample' }), h('span', { class: 'snippet', text: 'Sample' })),
       h('span', { class: 'meta' }, h('time', { text: '12:00' })),
-      h('span', { class: 'subj', text: 'Sample' }),
-      h('span', { class: 'line3' }, h('span', { class: 'lbl', text: 'Sample' }), h('span', { class: 'snippet', text: 'Sample' })),
     );
     listEl.append(probe);
     const px = Math.ceil(probe.getBoundingClientRect().height);
     probe.remove();
-    rowMeasure = { key, px: px > 0 ? Math.max(56, px) : 76 };
+    if (px <= 0) return rowMeasure.px; // not on the page yet: measure again next time
+    rowMeasure = { key, px: Math.max(40, px) };
     listEl.style.setProperty('--ib-row', `${rowMeasure.px}px`);
     return rowMeasure.px;
   };
@@ -647,6 +634,8 @@ export async function mountInbox(root, params, ui) {
     const items = state.items;
     const rh = rowHeight();
     const old = listEl.querySelector('.ib-empty, .ib-more');
+    showTotals();
+    grid.classList.toggle('zero', items.length === 0 && !state.loading && !state.listError && isInboxView());
     if (old) old.remove();
     if (items.length === 0) {
       spacer.style.height = '0px';
@@ -657,8 +646,7 @@ export async function mountInbox(root, params, ui) {
       } else if (state.listError) {
         listEl.append(h('div', { class: 'ib-empty', role: 'alert' }, h('h2', { text: 'This list could not be loaded' }), h('p', { text: state.listError }), h('button', { type: 'button', class: 'btn small', text: 'Try again', onclick: () => loadList(true) })));
       } else if (isInboxView()) {
-        const svg = icon('inboxZero');
-        listEl.append(h('div', { class: 'ib-empty' }, svg, h('h2', { text: 'Inbox zero' }), h('p', { text: 'Nothing left here. Enjoy the quiet.' })));
+        listEl.append(h('div', { class: 'ib-empty ib-zero' }, h('h2', { text: 'You’re all done.' }), h('p', { text: 'Nothing left here. Enjoy the quiet.' })));
       } else {
         listEl.append(h('div', { class: 'ib-empty' }, h('h2', { text: state.view.q ? 'No results' : 'Nothing here' }), h('p', { text: state.view.q ? 'Try fewer words or a different filter.' : 'This folder is empty.' })));
       }
@@ -684,6 +672,7 @@ export async function mountInbox(root, params, ui) {
   function rowFor(t, i, rh) {
     const selected = i === state.cursor;
     const who = t.draft ? 'Draft' : t.participants && t.participants.length ? t.participants.join(', ') : personName(t.from) || '(no sender)';
+    const checked = state.checked.has(t.threadId);
     const meta = h('span', { class: 'meta' });
     if (t.hasAttachment) meta.append(icon('clip', 'Has attachments'));
     if (t.flagged) {
@@ -694,20 +683,26 @@ export async function mountInbox(root, params, ui) {
     }
     if (t.muted) meta.append(icon('mute', 'Muted'));
     if (t.receivedAt) meta.append(h('time', { datetime: t.receivedAt, title: fullDate(t.receivedAt), text: shortDate(t.receivedAt) }));
-    const labels = (t.labels || []).slice(0, 3).map((kw) => {
-      const l = labelFor(kw, state.boot.labels);
-      const dot = h('span', { class: 'dot', 'aria-hidden': 'true' });
-      if (l.color) dot.style.background = l.color;
-      return h('span', { class: 'lbl' }, dot, l.name);
-    });
+    // For the mouse only: the same actions have keys and are in the palette.
+    const act = (name, label, run) =>
+      h('button', { type: 'button', tabindex: '-1', title: label, onmousedown: (e) => e.preventDefault(), onclick: (e) => { e.stopPropagation(); run([t.threadId]); } }, icon(name));
+    const acts = h(
+      'span',
+      { class: 'acts', 'aria-hidden': 'true' },
+      act('archive', 'Archive', (ids) => doAction('archive', ids)),
+      act('snooze', 'Snooze', (ids) => pickSnooze(ids)),
+      act('star', t.flagged ? 'Remove star' : 'Star', (ids) => doAction('star', ids)),
+      act('trash', 'Move to Trash', (ids) => doAction('trash', ids)),
+    );
+    const labels = (t.labels || []).slice(0, 3).map((kw) => labelPill(h, labelFor(kw, state.boot.labels)));
     const row = h(
       'div',
       {
-        class: `ib-row${t.unread ? ' unread' : ''}${state.checked.has(t.threadId) ? ' is-checked' : ''}`,
+        class: `ib-row${t.unread ? ' unread' : ''}${checked ? ' is-checked' : ''}`,
         role: 'option',
         id: `ib-row-${i}`,
         'aria-selected': selected ? 'true' : 'false',
-        'aria-checked': state.checked.size ? (state.checked.has(t.threadId) ? 'true' : 'false') : null,
+        'aria-checked': state.checked.size ? (checked ? 'true' : 'false') : null,
         'aria-setsize': state.total ?? state.items.length,
         'aria-posinset': i + 1,
         onclick: (e) => {
@@ -716,11 +711,11 @@ export async function mountInbox(root, params, ui) {
           else openItem(t);
         },
       },
-      h('span', { class: 'unread-dot', 'aria-hidden': 'true' }),
-      h('span', { class: 'who' }, who, t.count > 1 ? h('span', { class: 'muted', text: ` ${t.count}` }) : null, t.unread ? h('span', { class: 'sr-only', text: ', unread' }) : null),
+      h('span', { class: 'lead', 'aria-hidden': 'true' }, checked ? icon('check') : null),
+      h('span', { class: 'who' }, who, t.count > 1 ? h('span', { class: 'n', text: ` ${t.count}` }) : null, t.unread ? h('span', { class: 'sr-only', text: ', unread' }) : null),
+      h('span', { class: 'line' }, labels, h('span', { class: 'subj', text: t.subject || '(no subject)' }), h('span', { class: 'snippet', text: t.summary || t.preview || '' })),
       meta,
-      h('span', { class: 'subj', text: t.subject || '(no subject)' }),
-      h('span', { class: 'line3' }, labels, h('span', { class: `snippet${t.summary ? ' ai' : ''}`, text: t.summary || t.preview || '' })),
+      acts,
     );
     row.style.top = `${i * rh}px`;
     return row;
@@ -761,19 +756,17 @@ export async function mountInbox(root, params, ui) {
     } else go({ thread: t.threadId });
   }
 
-  // ---------- the reading pane ----------
+  // ---------- the open conversation ----------
   function closeThread() {
+    const wasReading = grid.classList.contains('reading');
     state.thread = null;
+    state.threadAi = null;
     grid.classList.remove('reading');
-    reader.replaceChildren(
-      h(
-        'div',
-        { class: 'ib-placeholder' },
-        h('p', { text: 'Pick a conversation to read it.' }),
-        h('p', null, h('kbd', { text: 'J' }), ' ', h('kbd', { text: 'K' }), ' to move, ', h('kbd', { text: 'Enter' }), ' to open, ', h('kbd', { text: '?' }), ' for all shortcuts'),
-      ),
-    );
+    reader.replaceChildren();
+    renderBar();
+    if (wasReading && !state.compose) listEl.focus({ preventScroll: true });
   }
+  const backAction = () => ({ key: 'back', icon: 'back', label: 'Back to the list', keys: 'u', run: () => go({ thread: null }), cls: 'back-btn', priority: Infinity });
 
   async function fetchThread(id) {
     const cached = state.threadCache.get(id);
@@ -800,18 +793,25 @@ export async function mountInbox(root, params, ui) {
       state.cursor = idx;
       scrollCursorIntoView();
     }
-    reader.replaceChildren(h('div', { class: 'ib-placeholder', 'aria-busy': 'true' }, h('div', { class: 'skeleton block', 'aria-hidden': 'true' }), h('p', { text: 'Loading…' })));
+    // A conversation that was read or prefetched a moment ago shows without a loading step.
+    const ready = state.threadCache.get(id);
+    if (!ready || Date.now() - ready.at >= 60_000) {
+      const only = [backAction()];
+      barEl.replaceChildren(buildToolbar(only));
+      reader.replaceChildren(h('div', { class: 'ib-loading', 'aria-busy': 'true' }, h('div', { class: 'skeleton block', 'aria-hidden': 'true' }), h('p', { class: 'muted', text: 'Loading…' })));
+    }
     let thread;
     try {
       thread = await fetchThread(id);
     } catch (err) {
       if (state.view.thread !== id) return;
-      reader.replaceChildren(h('div', { class: 'ib-placeholder', role: 'alert' }, h('p', { text: err.status === 404 ? 'This conversation no longer exists.' : `It could not be loaded: ${err.message}` }), h('button', { type: 'button', class: 'btn small', text: 'Back to the list', onclick: () => go({ thread: null }) })));
+      reader.replaceChildren(h('div', { class: 'ib-empty', role: 'alert' }, h('p', { text: err.status === 404 ? 'This conversation no longer exists.' : `It could not be loaded: ${err.message}` }), h('button', { type: 'button', class: 'btn small', text: 'Back to the list', onclick: () => go({ thread: null }) })));
       return;
     }
     if (state.view.thread !== id || state.destroyed) return;
     state.thread = thread;
     renderThread(thread);
+    if (!state.compose) focusMain();
     // Mark read (quietly: no undo toast), then prefetch the next conversation.
     const item = state.items.find((t) => t.threadId === id);
     if (item && item.unread && !thread.offline) {
@@ -835,7 +835,7 @@ export async function mountInbox(root, params, ui) {
     const menu = h('div', { class: 'ib-menu', role: 'menu', id: menuId, 'aria-label': 'More actions', hidden: true });
     const moreBtn = h('button', {
       type: 'button',
-      class: 'btn ghost tip',
+      class: 'icon-btn tip',
       'aria-label': 'More actions',
       'data-tip': 'More actions',
       'aria-haspopup': 'menu',
@@ -850,7 +850,7 @@ export async function mountInbox(root, params, ui) {
       const shortcut = displayKeys(d.keys, isMac);
       const b = h('button', {
         type: 'button',
-        class: `btn ghost tip${d.cls ? ` ${d.cls}` : ''}`,
+        class: `icon-btn tip${d.cls ? ` ${d.cls}` : ''}`,
         'aria-label': buttonName(d.label, shortcut),
         'data-tip': `${d.label} · ${shortcut}`,
         'aria-pressed': d.pressed === undefined ? null : d.pressed ? 'true' : 'false',
@@ -874,7 +874,7 @@ export async function mountInbox(root, params, ui) {
     function openMenu() {
       menu.replaceChildren(
         ...moved.map((a) =>
-          h('button', { type: 'button', role: 'menuitem', tabindex: '-1', 'aria-keyshortcuts': a.el.getAttribute('aria-keyshortcuts'), onclick: () => { closeMenu(); a.run(); } }, icon(a.icon), h('span', { class: 't', text: a.label }), h('kbd', { text: a.shortcut })),
+          h('button', { type: 'button', role: 'menuitem', tabindex: '-1', 'aria-keyshortcuts': a.el.getAttribute('aria-keyshortcuts'), onclick: () => { closeMenu(); a.run(); } }, icon(a.icon), h('span', { class: 't', text: a.label }), keyCaps(h, a.keys, isMac)),
         ),
       );
       menu.hidden = false;
@@ -930,7 +930,7 @@ export async function mountInbox(root, params, ui) {
     const item = state.items.find((t) => t.threadId === thread.threadId);
     const flagged = item ? item.flagged : thread.messages.some((m) => m.keywords.includes('$flagged'));
     const toolbar = buildToolbar([
-      { key: 'back', icon: 'back', label: 'Back to the list', keys: 'u', run: () => go({ thread: null }), cls: 'back-btn', priority: Infinity },
+      backAction(),
       { key: 'archive', icon: 'archive', label: 'Archive', keys: 'e', run: () => doAction('archive'), priority: 100 },
       { key: 'trash', icon: 'trash', label: 'Move to Trash', keys: '#', run: () => doAction('trash'), priority: 90 },
       { key: 'spam', icon: 'spam', label: inJunk ? 'Not spam' : 'Mark as spam', keys: '!', run: () => doAction('spam'), priority: 30 },
@@ -947,16 +947,10 @@ export async function mountInbox(root, params, ui) {
       { key: 'forward', icon: 'forward', label: 'Forward', keys: 'f', run: () => compose({ mode: 'forward', emailId: last.id }), priority: 80 },
       thread.offline ? null : { key: 'event', icon: 'event', label: 'Instant Event', keys: 'shift+e', run: () => instantEvent(calCtx, thread.threadId), priority: 25 },
     ].filter(Boolean));
-    const labelChips = (item ? item.labels : []).map((kw) => {
-      const l = labelFor(kw, state.boot.labels);
-      const dot = h('span', { class: 'dot', 'aria-hidden': 'true' });
-      if (l.color) dot.style.background = l.color;
-      return h('span', { class: 'lbl' }, dot, l.name);
-    });
+    const labelChips = (item ? item.labels : []).map((kw) => labelPill(h, labelFor(kw, state.boot.labels)));
     const head = h(
       'header',
       { class: 'ib-thread-head' },
-      toolbar,
       h('h1', { tabindex: '-1', text: thread.subject || '(no subject)' }),
       labelChips.length || thread.muted || thread.offline
         ? h('div', { class: 'row' }, labelChips, thread.muted ? h('span', { class: 'pill', text: 'Muted: new mail here is archived' }) : null, thread.offline ? h('span', { class: 'pill warn', text: 'Offline copy' }) : null)
@@ -983,9 +977,10 @@ export async function mountInbox(root, params, ui) {
             }
           },
         });
-    const main = h('div', { class: 'ib-thread-main' }, head, state.threadAi ? state.threadAi.el : null, msgs);
+    const main = h('div', { class: 'ib-thread-main' }, head, state.threadAi ? state.threadAi.el : null, msgs, state.threadAi ? state.threadAi.replies : null);
     const contactEl = h('aside', { class: 'ib-contact', 'aria-label': 'About this contact' });
-    const wrap = h('article', { class: `ib-thread${thread.contact ? ' has-contact' : ''}`, 'aria-labelledby': null }, main, thread.contact ? contactEl : null);
+    const wrap = h('article', { class: 'ib-thread' }, main, thread.contact ? contactEl : null);
+    barEl.replaceChildren(toolbar);
     reader.replaceChildren(wrap);
     reader.scrollTop = 0;
     if (thread.contact) void renderContact(contactEl, thread.contact);
@@ -1025,7 +1020,7 @@ export async function mountInbox(root, params, ui) {
       h('span', { class: 'from' }, personName(from) || '(no sender)', from && from.name ? h('span', { class: 'addr', text: ` <${from.email}>` }) : null),
       h('span', { class: 'date' }, m.receivedAt ? h('time', { datetime: m.receivedAt, text: fullDate(m.receivedAt) }) : null),
       h('span', { class: 'rcpt', text: `To ${addrList(m.to) || '(nobody)'}${m.cc.length ? `, Cc ${addrList(m.cc)}` : ''}${m.bcc.length ? `, Bcc ${addrList(m.bcc)}` : ''}` }),
-      expanded ? null : h('span', { class: 'rcpt muted', text: m.preview }),
+      m.preview ? h('span', { class: 'peek', text: m.preview }) : null,
     );
     const body = h('div', { class: 'ib-msg-body' });
     const atts = m.attachments.length
@@ -1048,9 +1043,9 @@ export async function mountInbox(root, params, ui) {
     const foot = h(
       'div',
       { class: 'ib-msg-foot' },
-      h('button', { type: 'button', class: 'btn small', text: 'Reply', onclick: () => compose({ mode: 'reply', emailId: m.id }) }),
-      h('button', { type: 'button', class: 'btn small', text: 'Reply all', onclick: () => compose({ mode: 'replyAll', emailId: m.id }) }),
-      h('button', { type: 'button', class: 'btn small', text: 'Forward', onclick: () => compose({ mode: 'forward', emailId: m.id }) }),
+      h('button', { type: 'button', class: 'btn small ghost', text: 'Reply', onclick: () => compose({ mode: 'reply', emailId: m.id }) }),
+      h('button', { type: 'button', class: 'btn small ghost', text: 'Reply all', onclick: () => compose({ mode: 'replyAll', emailId: m.id }) }),
+      h('button', { type: 'button', class: 'btn small ghost', text: 'Forward', onclick: () => compose({ mode: 'forward', emailId: m.id }) }),
       m.canUnsubscribe ? h('button', { type: 'button', class: 'btn small ghost', text: 'Unsubscribe…', onclick: () => doUnsubscribe(m) }) : null,
       m.receiptRequested && !m.fromMe ? h('span', { class: 'muted small', text: 'The sender asked for a read receipt. None is sent.' }) : null,
     );
@@ -1129,7 +1124,7 @@ export async function mountInbox(root, params, ui) {
   }
 
   async function renderContact(el, who) {
-    el.replaceChildren(h('h2', { text: who.name || who.email }), h('p', { class: 'muted small', text: who.email }));
+    el.replaceChildren(h('h2', { text: who.name || who.email }), h('p', { class: 'addr', text: who.email }));
     if (!state.online) return;
     try {
       const p = await api('GET', `/api/mail/person?email=${encodeURIComponent(who.email)}`);
@@ -1137,13 +1132,12 @@ export async function mountInbox(root, params, ui) {
       el.replaceChildren(
         ...nodes(
         h('h2', { text: p.name || who.name || p.email }),
-        h('p', { class: 'muted small' }, h('a', { href: `mailto:${p.email}`, text: p.email })),
-        h('p', { class: 'kv' }, h('strong', { text: 'Conversations: ' }), p.threads === null ? 'unknown' : String(p.threads)),
-        p.lastContact ? h('p', { class: 'kv' }, h('strong', { text: 'Last contact: ' }), h('time', { datetime: p.lastContact, text: fullDate(p.lastContact) })) : null,
+        h('p', { class: 'addr' }, h('a', { href: `mailto:${p.email}`, text: p.email })),
+        h('dl', { class: 'kv' }, h('dt', { text: 'Conversations' }), h('dd', { text: p.threads === null ? 'unknown' : String(p.threads) }), p.lastContact ? [h('dt', { text: 'Last contact' }), h('dd', null, h('time', { datetime: p.lastContact, title: fullDate(p.lastContact), text: shortDate(p.lastContact) }))] : null),
         p.recent.length
-          ? h('div', null, h('h3', { class: 'small muted', text: 'Recent' }), h('ul', null, p.recent.map((r) => h('li', null, h('a', { href: hrefFor({ ...state.view, thread: r.threadId }), text: r.subject || '(no subject)', title: r.subject })))))
+          ? h('div', null, h('h3', { text: 'Recent' }), h('ul', null, p.recent.map((r) => h('li', null, h('a', { href: hrefFor({ ...state.view, thread: r.threadId }), text: r.subject || '(no subject)', title: r.subject })))))
           : null,
-        p.card ? h('div', null, h('h3', { class: 'small muted', text: 'Contact card' }), h('ul', null, h('li', { text: p.card.name || '(no name)' }), p.card.emails.map((e) => h('li', { class: 'muted', text: e })))) : null,
+        p.card ? h('div', null, h('h3', { text: 'Contact card' }), h('ul', null, h('li', { text: p.card.name || '(no name)' }), p.card.emails.map((e) => h('li', { class: 'muted', text: e })))) : null,
         h('p', { class: 'hint', text: 'From your own mail and contacts only. Nothing is looked up elsewhere.' }),
         ),
       );
@@ -1161,8 +1155,7 @@ export async function mountInbox(root, params, ui) {
     return t ? [t.threadId] : [];
   }
 
-  function doAction(action, extra = {}) {
-    const ids = targets();
+  function doAction(action, ids = targets()) {
     if (ids.length === 0) return notify('Nothing selected.');
     const items = ids.map((id) => state.items.find((t) => t.threadId === id)).filter(Boolean);
     if (action === 'star') action = items.length && items.every((t) => t.flagged) ? 'unstar' : 'star';
@@ -1175,7 +1168,7 @@ export async function mountInbox(root, params, ui) {
       const arch = roleBox('archive');
       if (arch && state.view.mailbox === arch.id) action = 'inbox';
     }
-    runAction(action, { threadIds: ids, ...extra });
+    runAction(action, { threadIds: ids });
   }
 
   /** Apply an action at once on screen, send it, roll back if it fails, offer Undo. */
@@ -1222,6 +1215,8 @@ export async function mountInbox(root, params, ui) {
     const removing = REMOVING.has(action) && !(action === 'inbox' && isInboxView());
     if (removing) {
       const openGone = state.thread && set.has(state.thread.threadId);
+      // Keep the cursor on its conversation when rows above it go (the hover actions).
+      state.cursor -= state.items.slice(0, state.cursor).filter((t) => set.has(t.threadId)).length;
       state.items = state.items.filter((t) => !set.has(t.threadId));
       for (const id of ids) state.checked.delete(id);
       if (state.total !== null) state.total = Math.max(0, state.total - ids.length);
@@ -1324,8 +1319,7 @@ export async function mountInbox(root, params, ui) {
     }
   }
 
-  async function snoozeTo(choice) {
-    const ids = targets();
+  async function snoozeTo(choice, ids) {
     if (!ids.length) return;
     if (!state.online) return notify('Snooze needs a connection.', { kind: 'bad' });
     const snapshot = state.items.map((t) => ({ ...t }));
@@ -1349,108 +1343,22 @@ export async function mountInbox(root, params, ui) {
 
   // ---------- pickers, palette, help ----------
   let openDialog = null;
-  /**
-   * A searchable list in a modal dialog. items: [{ id, title, hint, keys, run }].
-   * opts.extra: a node added below the list (e.g. a custom time); opts.create(query): item for new.
-   */
-  function picker(title, items, opts = {}) {
+  const picker = (title, items, opts = {}) => {
     if (openDialog) openDialog.close();
-    const listId = `pal-list-${Date.now()}`;
-    const input = h('input', { type: 'text', 'aria-label': title, placeholder: opts.placeholder || `${title}…`, autocomplete: 'off', spellcheck: 'false', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': listId, 'aria-autocomplete': 'list' });
-    const ul = h('ul', { id: listId, role: 'listbox', 'aria-label': title });
-    const dlg = h('dialog', { class: 'ib-pal', 'aria-label': title }, input, ul, opts.extra || null);
-    let shown = [];
-    let active = 0;
-    const draw = () => {
-      const q = input.value;
-      shown = items
-        .map((it) => ({ it, s: fuzzyScore(`${it.title} ${it.hint || ''}`, q) }))
-        .filter((x) => x.s > 0)
-        .sort((a, b) => b.s - a.s)
-        .slice(0, 60)
-        .map((x) => x.it);
-      if (opts.create && q.trim() && !items.some((it) => it.title.toLowerCase() === q.trim().toLowerCase())) shown.push(opts.create(q.trim()));
-      active = Math.min(active, Math.max(0, shown.length - 1));
-      ul.replaceChildren(
-        ...shown.map((it, i) =>
-          h(
-            'li',
-            { role: 'option', id: `${listId}-${i}`, 'aria-selected': i === active ? 'true' : 'false', onclick: () => choose(i), onmousemove: () => { if (active !== i) { active = i; draw(); } } },
-            it.dot ? it.dot : null,
-            h('span', { class: 't', text: it.title }),
-            it.hint ? h('span', { class: 'k', text: it.hint }) : null,
-            it.keys ? h('kbd', { text: displayKeys(it.keys, isMac) }) : null,
-          ),
-        ),
-      );
-      if (!shown.length) ul.append(h('li', { class: 'empty', role: 'presentation', text: 'No matches.' }));
-      if (shown.length) input.setAttribute('aria-activedescendant', `${listId}-${active}`);
-      else input.removeAttribute('aria-activedescendant');
-      const el = ul.children[active];
-      if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
-    };
-    const opener = document.activeElement;
-    const close = () => {
-      if (dlg.open) dlg.close();
-      dlg.remove();
-      if (openDialog && openDialog.dlg === dlg) openDialog = null;
-      if (opener && opener.isConnected && opener.focus) opener.focus({ preventScroll: true });
-    };
-    const choose = (i) => {
-      const it = shown[i];
-      if (!it) return;
-      close();
-      it.run();
-    };
-    input.addEventListener('input', () => {
-      active = 0;
-      draw();
-    });
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) {
-        e.preventDefault();
-        active = (active + 1) % Math.max(1, shown.length);
-        draw();
-      } else if (e.key === 'ArrowUp' || (e.key === 'p' && e.ctrlKey)) {
-        e.preventDefault();
-        active = (active - 1 + shown.length) % Math.max(1, shown.length);
-        draw();
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        choose(active);
-      }
-    });
-    dlg.addEventListener('close', () => {
-      dlg.remove();
-      if (openDialog && openDialog.dlg === dlg) openDialog = null;
-    });
-    dlg.addEventListener('click', (e) => {
-      if (e.target === dlg) close();
-    });
-    document.body.append(dlg);
-    dlg.showModal();
-    draw();
-    input.focus();
-    openDialog = { dlg, close };
-    return { close };
-  }
+    return openPicker({ h, isMac, title, items, ...opts });
+  };
 
   function pickLabel() {
     const ids = targets();
     if (!ids.length) return notify('Nothing selected.');
     const items = ids.map((id) => state.items.find((t) => t.threadId === id)).filter(Boolean);
     const has = (kw) => items.length > 0 && items.every((t) => t.labels.includes(kw));
-    const dotFor = (l) => {
-      const d = h('span', { class: 'dot', 'aria-hidden': 'true' });
-      if (l.color) d.style.background = l.color;
-      return d;
-    };
     picker(
       'Label',
       (state.boot.labels || []).map((l) => ({
         title: l.name,
         hint: has(l.keyword) ? 'Remove' : 'Add',
-        dot: dotFor(l),
+        dot: labelDot(l),
         run: () => runAction(has(l.keyword) ? 'label_remove' : 'label_add', { threadIds: ids, label: l.keyword, keyword: l.keyword }),
       })),
       {
@@ -1483,8 +1391,8 @@ export async function mountInbox(root, params, ui) {
       })),
     );
   }
-  function pickSnooze() {
-    if (!targets().length) return notify('Nothing selected.');
+  function pickSnooze(ids = targets()) {
+    if (!ids.length) return notify('Nothing selected.');
     const sz = state.boot.snooze || { enabled: false, options: [] };
     if (!sz.enabled || !sz.options.length) {
       notify('Snooze is switched off. Turn it on in Inbox settings.', { actions: [{ label: 'Open settings', run: () => (window.location.hash = '#/mail-settings') }] });
@@ -1500,16 +1408,16 @@ export async function mountInbox(root, params, ui) {
           e.preventDefault();
           if (!customInput.value) return customInput.focus();
           p.close();
-          void snoozeTo({ until: new Date(customInput.value).toISOString() });
+          void snoozeTo({ until: new Date(customInput.value).toISOString() }, ids);
         },
       },
-      h('label', { class: 'small muted', text: 'Or pick a time:' }),
+      h('span', { class: 'small muted', text: 'Or pick a time' }),
       customInput,
       h('button', { type: 'submit', class: 'btn small', text: 'Snooze' }),
     );
     p = picker(
       'Snooze until',
-      sz.options.map((o) => ({ title: o.name, hint: o.time ? `${o.kind} ${o.time}` : o.kind, run: () => void snoozeTo({ optionId: o.id }) })),
+      sz.options.map((o) => ({ title: o.name, hint: o.time ? `${o.kind} ${o.time}` : o.kind, run: () => void snoozeTo({ optionId: o.id }, ids) })),
       { extra },
     );
   }
@@ -1553,17 +1461,17 @@ export async function mountInbox(root, params, ui) {
     items.push({ title: 'Show starred', hint: 'Search', run: () => go({ q: 'is:starred' }) });
     items.push({ title: 'Show mail with attachments', hint: 'Search', run: () => go({ q: 'has:attachment' }) });
     if (state.thread && state.threadAi) items.push({ title: 'Summarize this conversation', hint: 'AI', run: () => state.threadAi && state.threadAi.summarize() });
-    items.push({ title: 'Open Calendar', hint: 'Calendar', run: () => (window.location.hash = '#/calendar') });
-    items.push({ title: 'Inbox settings', hint: 'Settings', run: () => (window.location.hash = '#/mail-settings') });
     items.push({ title: 'Scheduled sends', hint: 'Settings', run: () => (window.location.hash = '#/mail-settings?section=scheduled') });
     items.push({ title: 'Read status and recent opens', hint: 'Settings', run: () => (window.location.hash = '#/mail-settings?section=read-status') });
     items.push({ title: 'Snippets', hint: 'Settings', run: () => (window.location.hash = '#/mail-settings?section=snippets') });
-    for (const [hash, title] of [['status', 'Status'], ['connections', 'Connections'], ['sorting', 'Sorting'], ['features', 'AI features'], ['activity', 'Activity']]) items.push({ title: `Open ${title}`, hint: 'Dashboard', run: () => (window.location.hash = `#/${hash}`) });
+    // Every page, the theme and sign out. What has keys of its own is in the list already.
+    items.push(...shell.commands().filter((c) => !c.keys));
     picker('Command', items, { placeholder: 'Type a command, folder, label or snippet…' });
   }
 
   function help() {
     if (openDialog) openDialog.close();
+    closePicker();
     const groups = new Map();
     for (const b of BINDINGS) {
       if (!groups.has(b.group)) groups.set(b.group, []);
@@ -1573,16 +1481,15 @@ export async function mountInbox(root, params, ui) {
     const dlg = h(
       'dialog',
       { class: 'ib-help', 'aria-labelledby': 'ib-help-title' },
-      h('h2', { id: 'ib-help-title', text: 'Keyboard shortcuts' }),
+      h('div', { class: 'help-head' }, h('h2', { id: 'ib-help-title', text: 'Keyboard shortcuts' }), close),
       h('p', { class: 'muted small', text: 'Shortcuts work when you are not typing in a field. G then I means press G, then I.' }),
       h(
         'div',
         { class: 'cols' },
         [...groups].map(([group, list]) =>
-          h('section', null, h('h3', { class: 'small muted', text: group }), h('table', null, h('tbody', null, list.map((b) => h('tr', null, h('td', { text: b.label }), h('td', null, h('kbd', { text: displayKeys(b.keys, isMac) }))))))),
+          h('section', null, h('h3', { text: group }), h('table', null, h('tbody', null, list.map((b) => h('tr', null, h('td', { text: b.label }), h('td', null, keyCaps(h, b.keys, isMac))))))),
         ),
       ),
-      h('div', { class: 'row' }, close),
     );
     const opener = document.activeElement;
     const done = () => {
@@ -1630,7 +1537,7 @@ export async function mountInbox(root, params, ui) {
         snippetsPicker: snippetPicker,
         onClosed: () => {
           state.compose = null;
-          if (listEl.isConnected && !state.thread) listEl.focus({ preventScroll: true });
+          if (grid.isConnected) focusMain();
         },
         onSent: (res, snap) => afterSend(res, snap),
       });
@@ -1701,8 +1608,7 @@ export async function mountInbox(root, params, ui) {
           return renderList();
         }
         if (state.view.thread) {
-          go({ thread: null });
-          return listEl.focus({ preventScroll: true });
+          return go({ thread: null });
         }
         if (state.view.q) return go({ tab: defaultTab() });
         return undefined;
@@ -1822,11 +1728,11 @@ export async function mountInbox(root, params, ui) {
         ask.toggle();
       } else if (target === searchInput && step === 'escape') {
         e.preventDefault();
-        if (searchInput.value) searchInput.value = '';
-        listEl.focus();
+        searchInput.value = state.view.q;
+        focusMain();
       } else if (target === searchInput && step === 'arrowdown') {
         e.preventDefault();
-        listEl.focus();
+        focusMain();
       }
       return;
     }
@@ -1955,18 +1861,29 @@ export async function mountInbox(root, params, ui) {
     }
     throw err;
   }
-  closeThread();
+  shell.bar.append(barEl);
+  shell.drawer.append(foldersEl);
   await update(params);
   showQueueStatus();
   startLive();
   if (state.online && state.queue.length) void replayQueue();
-  if (!state.view.thread) requestAnimationFrame(() => listEl.focus({ preventScroll: true }));
+  // The router focuses the page heading first; the list or the compose window takes over.
+  requestAnimationFrame(() => (state.compose ? state.compose.querySelector('input').focus() : focusMain()));
 
   return {
     update,
+    /** The shell's search field and Compose button. */
+    search(q) {
+      go(q ? { q } : { tab: defaultTab() });
+      focusMain();
+    },
+    compose: () => compose({ mode: 'new' }),
     /** Called by the router when leaving the inbox. */
     cleanup() {
       state.destroyed = true;
+      barEl.remove();
+      foldersEl.remove();
+      if (toolbarObserver) toolbarObserver.disconnect();
       clearInterval(agendaTimer);
       stopLive();
       clearTimeout(state.refreshTimer);
@@ -1977,6 +1894,7 @@ export async function mountInbox(root, params, ui) {
       ask.close();
       ask.el.remove();
       if (openDialog) openDialog.close();
+      closePicker();
       if (state.compose && state.compose.isConnected) void state.compose.close(true);
     },
     isDirty: () => Boolean(state.compose && state.compose.isConnected && state.compose.isDirty()),

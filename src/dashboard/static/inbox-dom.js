@@ -1,4 +1,5 @@
-// Small DOM-free helpers for the inbox pages (no DOM access, so the tests can import them).
+// Small helpers for the inbox pages (nothing here touches the DOM at load, so the tests can
+// import them).
 
 /**
  * Children for el.append(...) and el.replaceChildren(...): flattens lists and drops null,
@@ -59,4 +60,19 @@ export function labelFor(keyword, labels) {
   if (l) return { name: l.name, color: l.color || null, label: l };
   const last = bare.split(/[/:]/).pop() || bare || kw;
   return { name: last.charAt(0).toUpperCase() + last.slice(1).replace(/[-_]+/g, ' '), color: null, label: null };
+}
+
+const TINTS = ['violet', 'blue', 'teal', 'pink', 'amber', 'green', 'salmon'];
+/** The pastel a label without a colour of its own gets: always the same one for a name. */
+export function tintFor(name) {
+  let sum = 0;
+  for (const ch of String(name || '').toLowerCase()) sum = (sum * 31 + ch.codePointAt(0)) % 9973;
+  return `var(--tint-${TINTS[sum % TINTS.length]})`;
+}
+
+/** A small tinted label ("needs reply") from a labelFor() result; h is the element helper. */
+export function labelPill(h, l) {
+  const el = h('span', { class: 'label-pill', text: l.name });
+  el.style.setProperty('--tint', l.color || tintFor(l.name));
+  return el;
 }

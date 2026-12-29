@@ -4,7 +4,7 @@
 
 const content = document.getElementById('content');
 const toasts = document.getElementById('toasts');
-const workerPill = document.getElementById('worker-pill');
+const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
 
 // ---------------------------------------------------------------- helpers
 
@@ -280,21 +280,22 @@ async function route(first) {
     else a.removeAttribute('aria-current');
   }
   const token = ++renderToken;
-  const shell = h('div', { class: 'page' });
+  const root = h('div', { class: 'page' });
+  if (name !== 'inbox') searchInput.value = '';
   content.replaceChildren(h('div', { class: 'page' }, h('div', { class: 'skeleton block', 'aria-hidden': 'true' }), h('p', { class: 'muted', text: 'Loading…' })));
   let ctl = null;
   try {
-    ctl = (await page.render(shell, params)) || null;
+    ctl = (await page.render(root, params)) || null;
   } catch (err) {
     if (err.status === 401) return;
-    shell.replaceChildren(pageHead(page.title), banner('bad', 'This page could not be loaded.', err.message), h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', text: 'Try again', onclick: () => route(true) })));
+    root.replaceChildren(pageHead(page.title), banner('bad', 'This page could not be loaded.', err.message), h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', text: 'Try again', onclick: () => route(true) })));
   }
   if (token !== renderToken) {
     if (ctl && typeof ctl.cleanup === 'function') ctl.cleanup();
     return;
   }
   currentPage = { name, ctl };
-  content.replaceChildren(shell);
+  content.replaceChildren(root);
   if (!first) {
     const heading = content.querySelector('h1');
     if (heading) heading.focus({ preventScroll: true });
@@ -323,8 +324,10 @@ async function refreshWorkerPill(status) {
   try {
     const s = status || (await api('GET', '/api/status'));
     const [kind, text] = s.setupMode ? ['warn', 'Setup needed'] : stateWords(s.worker.state);
-    workerPill.className = `pill ${kind}`;
-    workerPill.textContent = s.setupMode ? text : `Worker: ${text}`;
+    for (const el of document.querySelectorAll('[data-worker-state]')) {
+      el.className = `worker-state ${kind}`;
+      el.textContent = s.setupMode ? text : `Worker: ${text}`;
+    }
     return s;
   } catch {
     return null;
@@ -334,9 +337,80 @@ setInterval(() => {
   if (!document.hidden) refreshWorkerPill();
 }, 30000);
 
+// ---------------------------------------------------------------- app shell: drawer, search, compose, palette
+
+const drawer = document.getElementById('drawer');
+const menuBtn = document.getElementById('menu-btn');
+menuBtn.addEventListener('click', () => {
+  drawer.showModal();
+  menuBtn.setAttribute('aria-expanded', 'true');
+  const here = drawer.querySelector('a[aria-current="page"]');
+  if (here) here.focus();
+});
+drawer.addEventListener('close', () => menuBtn.setAttribute('aria-expanded', 'false'));
+// A click on the backdrop (outside the panel) or on any link closes the drawer.
+drawer.addEventListener('click', (e) => {
+  const r = drawer.getBoundingClientRect();
+  const outside = e.target === drawer && (e.clientX > r.right || e.clientX < r.left);
+  if (outside || e.target.closest('a')) drawer.close();
+});
+
+/** Search and compose work from every page: the inbox does it in place, other pages open it. */
+const searchInput = document.getElementById('ib-q');
+function searchMail(q) {
+  if (currentPage && currentPage.ctl && currentPage.ctl.search) currentPage.ctl.search(q);
+  else window.location.hash = q ? `#/inbox?q=${encodeURIComponent(q)}` : '#/inbox';
+}
+function composeMail() {
+  if (currentPage && currentPage.ctl && currentPage.ctl.compose) currentPage.ctl.compose();
+  else window.location.hash = '#/inbox?compose=new';
+}
+document.getElementById('search').addEventListener('submit', (e) => {
+  e.preventDefault();
+  searchMail(searchInput.value.trim());
+});
+document.getElementById('compose-btn').addEventListener('click', composeMail);
+
+/** Palette rows every page has: pages, theme, sign out. */
+function shellCommands() {
+  const go = (hash) => () => (window.location.hash = hash);
+  const keys = { inbox: 'g i', calendar: 'g c' };
+  const items = Object.entries(PAGES).map(([name, p]) => ({ title: `Open ${p.title}`, hint: 'Page', keys: keys[name], run: go(`#/${name}`) }));
+  const theme = window.ubTheme;
+  if (theme) {
+    const other = theme.current() === 'dark' ? 'light' : 'dark';
+    items.push({ title: `Switch to ${other} theme`, hint: 'Theme', run: () => theme.set(other) });
+    if (theme.chosen()) items.push({ title: 'Use the system theme', hint: 'Theme', run: () => theme.set(null) });
+  }
+  items.push({ title: 'Sign out', hint: 'Account', run: () => document.getElementById('signout').click() });
+  return items;
+}
+// Ctrl/Cmd+K and "g i" / "g c" on the pages that have no keys of their own for them.
+let goPending = 0;
+document.addEventListener('keydown', async (e) => {
+  if (e.defaultPrevented || e.isComposing || e.altKey || document.querySelector('dialog[open]')) return;
+  const page = currentPage ? currentPage.name : '';
+  if ((isMac ? e.metaKey : e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'k' && page !== 'inbox') {
+    e.preventDefault();
+    const { openPicker } = await import('/assets/picker.js');
+    openPicker({ h, isMac, title: 'Command', placeholder: 'Type a command or page…', items: [{ title: 'New message', hint: 'Write', run: composeMail }, { title: 'Search mail', hint: 'Mail', run: () => searchInput.focus() }, ...shellCommands()] });
+    return;
+  }
+  if (page === 'inbox' || page === 'calendar' || e.ctrlKey || e.metaKey) return;
+  const t = e.target;
+  if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+  const key = e.key.toLowerCase();
+  const to = Date.now() < goPending ? { i: '#/inbox', c: '#/calendar' }[key] : null;
+  goPending = key === 'g' ? Date.now() + 1200 : 0;
+  if (to) window.location.hash = to;
+});
+
+/** What a page may use of the shell: a slot in the top bar and one in the drawer, and search. */
+const shell = { bar: document.getElementById('topbar-slot'), drawer: document.getElementById('drawer-slot'), searchInput, commands: shellCommands };
+
 // ---------------------------------------------------------------- Inbox (ES modules, loaded on demand)
 
-const inboxHelpers = () => ({ h, api, toast, busy, confirmDialog, when, banner, pageHead, field, textInput, switchControl });
+const inboxHelpers = () => ({ h, api, toast, busy, confirmDialog, when, banner, pageHead, field, textInput, switchControl, shell });
 
 async function pageInbox(root, params) {
   const mod = await import('/assets/inbox.js');

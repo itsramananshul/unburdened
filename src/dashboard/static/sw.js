@@ -4,9 +4,12 @@
 // written by the inbox itself, and is cleared on sign-out.
 'use strict';
 
-const CACHE = 'ub-shell-v1';
+const CACHE = 'ub-shell-v2';
 const SHELL = [
   '/',
+  '/assets/tokens.css',
+  '/assets/theme.js',
+  '/assets/fonts/inter-variable.woff2',
   '/assets/app.css',
   '/assets/app.js',
   '/assets/inbox.css',
@@ -22,6 +25,7 @@ const SHELL = [
   '/assets/inbox-queue.js',
   '/assets/inbox-snippets.js',
   '/assets/inbox-settings.js',
+  '/assets/picker.js',
   '/assets/workflows.js',
   '/assets/favicon.svg',
 ];

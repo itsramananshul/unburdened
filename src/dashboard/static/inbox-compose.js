@@ -7,6 +7,7 @@
 import { customVariables, fillSnippet, matchSnippets } from './inbox-snippets.js';
 import { composeAi } from './inbox-ai.js';
 import { shareAvailability } from './calendar-ui.js';
+import { openPicker } from './picker.js';
 
 const EMAIL_RE = /^[^\s@<>(),;:"[\]]+@[^\s@<>(),;:"[\]]+\.[^\s@<>(),;:"[\]]+$/;
 const AUTOSAVE_MS = 4000;
@@ -323,7 +324,7 @@ export async function openCompose(opts, ctx) {
   bccRow.hidden = !showCc;
   const ccToggle = h('button', {
     type: 'button',
-    class: 'btn ghost small',
+    class: 'btn ghost small cc-toggle',
     text: 'Cc/Bcc',
     'aria-expanded': showCc ? 'true' : 'false',
     hidden: showCc,
@@ -334,6 +335,7 @@ export async function openCompose(opts, ctx) {
       fields.cc.input.focus();
     },
   });
+  toRow.append(ccToggle);
   const subject = h('input', { type: 'text', id: `cmp-subj-${Date.now()}`, value: data.subject || '', autocomplete: 'off', oninput: () => changed() });
 
   // ---- editor ----
@@ -372,22 +374,22 @@ export async function openCompose(opts, ctx) {
   const tools = h(
     'div',
     { class: 'ib-editor-tools', role: 'toolbar', 'aria-label': 'Formatting', 'aria-controls': editorId },
-    h('button', { type: 'button', class: 'btn ghost', 'aria-label': 'Bold', title: 'Bold', onclick: () => cmd('bold') }, h('b', { text: 'B' })),
-    h('button', { type: 'button', class: 'btn ghost', 'aria-label': 'Italic', title: 'Italic', onclick: () => cmd('italic') }, h('i', { text: 'I' })),
+    h('button', { type: 'button', class: 'btn ghost small', 'aria-label': 'Bold', title: 'Bold', onclick: () => cmd('bold') }, h('b', { text: 'B' })),
+    h('button', { type: 'button', class: 'btn ghost small', 'aria-label': 'Italic', title: 'Italic', onclick: () => cmd('italic') }, h('i', { text: 'I' })),
     h('button', {
       type: 'button',
-      class: 'btn ghost',
+      class: 'btn ghost small',
       text: 'Link',
       onclick: () => {
         const url = window.prompt('Link address (https://…)', 'https://');
         if (url && /^(https?:|mailto:)/i.test(url.trim())) cmd('createLink', url.trim());
       },
     }),
-    h('button', { type: 'button', class: 'btn ghost', text: '• List', 'aria-label': 'Bulleted list', onclick: () => cmd('insertUnorderedList') }),
-    h('button', { type: 'button', class: 'btn ghost', text: '1. List', 'aria-label': 'Numbered list', onclick: () => cmd('insertOrderedList') }),
+    h('button', { type: 'button', class: 'btn ghost small', text: '• List', 'aria-label': 'Bulleted list', onclick: () => cmd('insertUnorderedList') }),
+    h('button', { type: 'button', class: 'btn ghost small', text: '1. List', 'aria-label': 'Numbered list', onclick: () => cmd('insertOrderedList') }),
     h('button', {
       type: 'button',
-      class: 'btn ghost',
+      class: 'btn ghost small',
       'aria-pressed': state.rich ? 'false' : 'true',
       text: 'Plain text',
       onclick: (e) => {
@@ -639,19 +641,49 @@ export async function openCompose(opts, ctx) {
   renderAtts();
 
   // ---- options ----
-  const laterSel = h(
-    'select',
-    { 'aria-label': 'Send later', onchange: () => (customAt.hidden = laterSel.value !== 'custom') },
-    h('option', { value: '', text: 'Send now' }),
-    laterChoices().map((c) => h('option', { value: c.at.toISOString(), text: `${c.label} (${c.at.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })})` })),
-    h('option', { value: 'custom', text: 'Pick a time…' }),
-  );
-  const customAt = h('input', { type: 'datetime-local', 'aria-label': 'Send at', hidden: true });
-  const remindSel = h(
-    'select',
-    { 'aria-label': 'Remind me if nobody replies' },
-    [['', 'No reminder'], ['1', 'Remind in 1 day'], ['2', 'Remind in 2 days'], ['3', 'Remind in 3 days'], ['7', 'Remind in 1 week']].map(([v, t]) => h('option', { value: v, text: t })),
-  );
+  // "Send later" and "Remind me" open a picker; the button then shows what was chosen.
+  let sendAt = null; // ISO time, or null for now
+  let remindDays = null;
+  const atText = (d) => d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const laterBtn = h('button', { type: 'button', class: 'btn ghost small', 'aria-haspopup': 'dialog', text: 'Send later', onclick: () => pickLater() });
+  const remindBtn = h('button', { type: 'button', class: 'btn ghost small', 'aria-haspopup': 'dialog', text: 'Remind me', onclick: () => pickReminder() });
+  const setSendAt = (d) => {
+    sendAt = d ? d.toISOString() : null;
+    laterBtn.textContent = d ? `Send later: ${atText(d)}` : 'Send later';
+    laterBtn.classList.toggle('is-set', !!d);
+  };
+  const setReminder = (days, label) => {
+    remindDays = days;
+    remindBtn.textContent = days ? `Remind me ${label}` : 'Remind me';
+    remindBtn.classList.toggle('is-set', !!days);
+  };
+  function pickLater() {
+    const at = h('input', { type: 'datetime-local', 'aria-label': 'Send at' });
+    let p = null;
+    const extra = h(
+      'form',
+      {
+        class: 'custom',
+        onsubmit: (e) => {
+          e.preventDefault();
+          if (!at.value) return at.focus();
+          p.close();
+          setSendAt(new Date(at.value));
+        },
+      },
+      h('span', { class: 'small muted', text: 'Or pick a time' }),
+      at,
+      h('button', { type: 'submit', class: 'btn small', text: 'Set' }),
+    );
+    const items = laterChoices().map((c) => ({ title: c.label, hint: atText(c.at), run: () => setSendAt(c.at) }));
+    if (sendAt) items.unshift({ title: 'Send now', hint: 'No delay', run: () => setSendAt(null) });
+    p = openPicker({ h, isMac: ctx.isMac, title: 'Send later', items, extra });
+  }
+  function pickReminder() {
+    const items = [[1, 'in 1 day'], [2, 'in 2 days'], [3, 'in 3 days'], [7, 'in 1 week']].map(([n, t]) => ({ title: `Remind me ${t}`, hint: 'If nobody replies', run: () => setReminder(n, t) }));
+    if (remindDays) items.unshift({ title: 'No reminder', run: () => setReminder(null) });
+    openPicker({ h, isMac: ctx.isMac, title: 'Remind me if nobody replies', items });
+  }
   const receipt = settings.readReceipts ? h('input', { type: 'checkbox' }) : null;
   const track = settings.tracking && settings.tracking.enabled ? h('input', { type: 'checkbox' }) : null;
   const remindHint = !boot.followUps.enabled || !boot.workerRunning ? 'Reminders need follow-ups switched on and the worker running.' : null;
@@ -675,33 +707,29 @@ export async function openCompose(opts, ctx) {
       toRow,
       ccRow,
       bccRow,
-      h('div', { class: 'row' }, ccToggle),
       h('div', { class: 'cfield' }, h('label', { for: subject.id, text: 'Subject' }), subject),
-      tools,
-      aiTools.bar,
       editor,
       attList,
       errorEl,
       offlineNote,
     ),
+    h('div', { class: 'ctools' }, tools, aiTools.bar),
     h(
       'footer',
       null,
       sendBtn,
-      h('button', { type: 'button', class: 'btn small', text: 'Attach…', onclick: () => fileInput.click() }),
-      fileInput,
-      ctx.online() ? h('button', { type: 'button', class: 'btn small', text: 'Share availability…', title: 'Insert your next free times', onclick: () => insertAvailability() }) : null,
+      laterBtn,
+      remindBtn,
+      receipt ? h('label', { class: 'check' }, receipt, 'Read receipt') : null,
+      track ? h('label', { class: 'check' }, track, 'Track opens') : null,
       h(
         'div',
-        { class: 'opts' },
-        laterSel,
-        customAt,
-        remindSel,
-        receipt ? h('label', { class: 'check' }, receipt, 'Read receipt') : null,
-        track ? h('label', { class: 'check' }, track, 'Track opens') : null,
+        { class: 'end' },
+        h('button', { type: 'button', class: 'btn ghost small', text: 'Attach…', onclick: () => fileInput.click() }),
+        fileInput,
+        ctx.online() ? h('button', { type: 'button', class: 'btn ghost small', text: 'Share availability…', title: 'Insert your next free times', onclick: () => insertAvailability() }) : null,
+        discardBtn,
       ),
-      h('span', { class: 'grow' }),
-      discardBtn,
       remindHint ? h('p', { class: 'hint full', text: remindHint }) : null,
     ),
   );
@@ -824,19 +852,10 @@ export async function openCompose(opts, ctx) {
       return;
     }
     offlineNote.hidden = true;
-    let sendAt = null;
-    if (laterSel.value === 'custom') {
-      if (!customAt.value) {
-        showError('Pick a time to send.');
-        customAt.focus();
-        return;
-      }
-      sendAt = new Date(customAt.value).toISOString();
-    } else if (laterSel.value) sendAt = laterSel.value;
     const payload = {
       ...body,
       ...(sendAt ? { sendAt } : {}),
-      ...(remindSel.value ? { remindDays: Number(remindSel.value) } : {}),
+      ...(remindDays ? { remindDays } : {}),
       ...(receipt && receipt.checked ? { readReceipt: true } : {}),
       ...(track && track.checked ? { track: true } : {}),
     };

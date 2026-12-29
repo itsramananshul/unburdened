@@ -141,8 +141,10 @@ test('toolbar: one line, a More menu, visible tooltips and names with the shortc
   assert.ok(defs);
   for (const line of defs[1].split('\n').filter((l) => /icon: '/.test(l))) assert.match(line, /keys: '[^']+'/, line.trim());
   assert.match(css, /\.ib-toolbar \{[^}]*flex-wrap: nowrap/);
-  assert.match(css, /\.tip::after \{[^}]*content: attr\(data-tip\)/);
-  assert.match(css, /\.tip:hover::after, \.tip:focus-visible::after \{ opacity: 1; \}/);
+  // The tooltips are shared with the top bar of every page.
+  const base = read('app.css');
+  assert.match(base, /\.tip::after \{[^}]*content: attr\(data-tip\)/);
+  assert.match(base, /\.tip:hover::after, \.tip:focus-visible::after \{ opacity: 1; \}/);
 });
 
 test('"Inbox settings" is linked once, from the main menu, not again in the folder column', () => {
@@ -176,6 +178,18 @@ test('the service worker precaches the new inbox helper module', () => {
 });
 
 // ---------------------------------------------------------------- AI in the page
+
+test('design: both pages load the tokens and the theme before app.css, and the worker caches them', () => {
+  for (const file of ['app.html', 'login.html']) {
+    const html = read(file);
+    const at = (name) => html.indexOf(`/assets/${name}`);
+    assert.ok(at('theme.js') > 0, file);
+    assert.ok(at('tokens.css') > 0 && at('tokens.css') < at('app.css'), file);
+  }
+  for (const name of ['tokens.css', 'theme.js', 'picker.js', 'fonts/inter-variable.woff2']) assert.ok(read('sw.js').includes(`'/assets/${name}'`), name);
+  // Colours live in tokens.css: the stylesheets do not reach for the system theme on their own.
+  for (const name of ['app.css', 'inbox.css', 'calendar.css']) assert.doesNotMatch(read(name), /prefers-color-scheme/, name);
+});
 
 test('rewrite without a selection only touches the owner\'s own text', () => {
   const body = 'Thanks Ann, Monday works.\n\n-- \nOwner\n\nOn Mon, 1 Jan 2026, Ann wrote:\n> Can we meet?';

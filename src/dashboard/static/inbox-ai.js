@@ -1,5 +1,5 @@
 // The AI parts of the web inbox: the compose AI bar (Write with AI, rewrite, voice, autocomplete),
-// the AI strip above an open thread (summary, worker draft, Instant Reply) and the Ask AI panel.
+// an open thread's summary, worker draft and quick replies, and the Ask AI panel.
 // Everything the AI writes lands in the compose window or the panel for the owner to read and
 // edit. Nothing here sends mail; Ask AI changes wait for the owner's Allow.
 
@@ -141,7 +141,7 @@ export function composeAi(deps) {
   const rewriteSel = h(
     'select',
     {
-      class: 'ai-rewrite',
+      class: 'ai-rewrite quiet',
       'aria-label': 'Rewrite the selection or your text',
       onchange: (e) => {
         const style = e.target.value;
@@ -301,7 +301,9 @@ export function composeAi(deps) {
         suggestion = res.completion;
         ghost.textContent = suggestion;
         ghost.style.left = `${Math.round(now.rect.left)}px`;
-        ghost.style.top = `${Math.round(now.rect.top + window.scrollY)}px`;
+        ghost.style.top = `${Math.round(now.rect.top)}px`;
+        // It ends at the edge of the message, so it can never make the page scroll sideways.
+        ghost.style.maxWidth = `${Math.max(0, Math.round(deps.editor().getBoundingClientRect().right - now.rect.left))}px`;
         ghost.hidden = false;
         ghostHint.textContent = `Suggestion: ${suggestion.trim()}. Tab to accept, Escape to dismiss.`;
       } catch {
@@ -332,7 +334,7 @@ export function composeAi(deps) {
   const bar = h(
     'div',
     { class: 'ai-bar' },
-    h('div', { class: 'ai-tools', role: 'group', 'aria-label': 'AI' }, writeToggle, rewriteSel, ai.autocomplete ? h('span', { class: 'hint', text: 'Suggestions on: Tab accepts' }) : null),
+    h('div', { class: 'ai-tools', role: 'group', 'aria-label': 'AI' }, writeToggle, rewriteSel, ai.autocomplete ? h('span', { class: 'hint', text: 'Tab accepts suggestions' }) : null),
     panel,
     status,
     ghostHint,
@@ -367,16 +369,16 @@ function micIcon() {
 // ---------------------------------------------------------------- the open thread
 
 /**
- * The AI strip above an open thread: the worker's summary or a Summarize button, the worker's
- * reply draft, and Instant Reply suggestions. deps: { h, api, thread, online(), reply(text),
- * editDraft(id), discardDraft(id) }. Returns { el, summarize() }.
+ * The AI parts of an open thread: above the messages the summary (or a Summarize button) and the
+ * worker's reply draft, below them the quick replies. deps: { h, api, thread, online(), reply(text),
+ * editDraft(id), discardDraft(id) }. Returns { el, replies, summarize() }.
  */
 export function threadAi(deps) {
   const { h, api, thread } = deps;
   const el = h('section', { class: 'ib-ai-strip', 'aria-label': 'AI help for this conversation' });
   const summaryEl = h('div', { class: 'ai-summary' });
   const draftEl = h('div', { class: 'ai-draft', hidden: true });
-  const repliesEl = h('div', { class: 'ai-replies', hidden: true });
+  const repliesEl = h('section', { class: 'ai-replies', 'aria-label': 'Quick replies', hidden: true });
 
   function renderSummaryButton() {
     summaryEl.replaceChildren(
@@ -440,8 +442,8 @@ export function threadAi(deps) {
       });
   }
 
-  el.append(summaryEl, draftEl, repliesEl);
-  return { el, summarize };
+  el.append(summaryEl, draftEl);
+  return { el, replies: repliesEl, summarize };
 }
 
 // ---------------------------------------------------------------- Ask AI panel
