@@ -5,7 +5,8 @@
      surfaces  --bg (page) --surface (cards, panels) --surface-2 (wells, hover) --raised (dialogs,
                compose, menus) --list-bg (the conversation list)
      text      --text --muted (secondary) --faint (counts, dates, hints: still AA as text)
-     lines     --line (hairline) --line-strong (input borders) --decor (icons and dots, not text)
+     lines     --line (hairline) --line-strong (input borders) --line-faint (calendar gridlines)
+               --decor (icons and dots, not text)
      accent    --accent (filled buttons) --accent-hover --accent-text (text on it)
                --accent-ink (accent-coloured text, links) --accent-soft (tint)
                --select (selected tab, focus bar) --select-soft (selected row) --focus (focus ring)
@@ -46,6 +47,7 @@
   --decor: light-dark(#9a9794, rgb(255 255 255 / 0.36));
   --line: light-dark(#e8e4dd, rgb(255 255 255 / 0.09));
   --line-strong: light-dark(#d3cec6, rgb(255 255 255 / 0.19));
+  --line-faint: light-dark(rgb(41 40 30 / 0.055), rgb(255 255 255 / 0.06));
 
   /* accent */
   --accent: light-dark(#6e4fbf, #6a45cc);

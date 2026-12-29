@@ -48,12 +48,16 @@ export function minutesOf(local) {
   return m ? +m[1] * 60 + +m[2] : 0;
 }
 
-/** The dates shown for a view: [from, to) and the list of days. */
-export function rangeFor(view, anchor, firstDay = 1) {
+/**
+ * The dates shown for a view: [from, to) and the list of days. A week starts on `firstDay`;
+ * pass `weekDays` (1..6) for the shorter week a phone shows: it starts on the anchor date.
+ */
+export function rangeFor(view, anchor, firstDay = 1, weekDays = 7) {
   if (view === 'day') return { from: anchor, to: addDays(anchor, 1), days: [anchor] };
   if (view === 'week') {
-    const from = startOfWeek(anchor, firstDay);
-    return { from, to: addDays(from, 7), days: Array.from({ length: 7 }, (_, i) => addDays(from, i)) };
+    const span = weekDays >= 1 && weekDays < 7 ? Math.floor(weekDays) : 7;
+    const from = span < 7 ? anchor : startOfWeek(anchor, firstDay);
+    return { from, to: addDays(from, span), days: Array.from({ length: span }, (_, i) => addDays(from, i)) };
   }
   const first = `${anchor.slice(0, 8)}01`;
   const from = startOfWeek(first, firstDay);
@@ -61,21 +65,21 @@ export function rangeFor(view, anchor, firstDay = 1) {
   return { from, to: addDays(from, 42), days: Array.from({ length: 42 }, (_, i) => addDays(from, i)) };
 }
 
-/** The anchor date one step forward (dir 1) or back (dir -1). */
-export function stepAnchor(view, anchor, dir) {
+/** The anchor date one step forward (dir 1) or back (dir -1). `weekDays` matches rangeFor. */
+export function stepAnchor(view, anchor, dir, weekDays = 7) {
   if (view === 'day') return addDays(anchor, dir);
-  if (view === 'week') return addDays(anchor, 7 * dir);
+  if (view === 'week') return addDays(anchor, (weekDays >= 1 && weekDays < 7 ? Math.floor(weekDays) : 7) * dir);
   return addMonths(`${anchor.slice(0, 8)}01`, dir);
 }
 
 const fmt = (opts) => new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', ...opts });
 
 /** "January 2027", "Jan 11 – 17, 2027" or "Wednesday, January 20, 2027". */
-export function titleFor(view, anchor, firstDay = 1) {
+export function titleFor(view, anchor, firstDay = 1, weekDays = 7) {
   const d = new Date(dateMs(anchor));
   if (view === 'day') return fmt({ weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(d);
   if (view === 'month') return fmt({ month: 'long', year: 'numeric' }).format(d);
-  const r = rangeFor('week', anchor, firstDay);
+  const r = rangeFor('week', anchor, firstDay, weekDays);
   const a = new Date(dateMs(r.from));
   const b = new Date(dateMs(addDays(r.to, -1)));
   return fmt({ month: 'short', day: 'numeric', year: 'numeric' }).formatRange(a, b);
@@ -86,6 +90,11 @@ export function timeText(local) {
   const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(local || ''));
   if (!m) return '';
   return fmt({ hour: 'numeric', minute: '2-digit' }).format(new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5])));
+}
+
+/** Small label for an hour in the time gutter: "8 am", "12 pm", "1 pm" (by locale). */
+export function hourText(hour) {
+  return fmt({ hour: 'numeric' }).format(new Date(Date.UTC(2000, 0, 1, hour))).toLowerCase();
 }
 
 export function dayText(date, opts = { weekday: 'short', month: 'short', day: 'numeric' }) {

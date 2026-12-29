@@ -9,6 +9,7 @@ import {
   VIEWS,
   dateMs,
   dayText,
+  hourText,
   layoutDay,
   minutesOf,
   newEventTimes,
@@ -67,28 +68,39 @@ export async function mountCalendar(root, params, ui) {
     token: 0,
     scrolled: false,
   };
+  // A phone shows three days in week view so event names stay readable.
+  const narrowMq = window.matchMedia('(max-width: 599px)');
+  const weekDays = () => (narrowMq.matches ? 3 : 7);
+  const rangeNow = () => rangeFor(state.view, state.anchor, 1, weekDays());
 
   // ---------- layout ----------
-  const titleEl = h('h2', { class: 'cal-title', 'aria-live': 'polite' });
+  const titleEl = h('h1', { class: 'cal-title', tabindex: '-1', 'aria-live': 'polite' });
   const viewBtns = VIEWS.map((v) =>
-    h('button', { type: 'button', class: 'btn small', 'data-view': v, text: v[0].toUpperCase() + v.slice(1), title: `${v[0].toUpperCase() + v.slice(1)} view (${v[0]})`, onclick: () => go({ view: v }) }),
+    h('button', { type: 'button', class: 'cal-view', 'data-view': v, 'aria-pressed': 'false', text: v[0].toUpperCase() + v.slice(1), title: `${v[0].toUpperCase() + v.slice(1)} view (${v[0]})`, onclick: () => go({ view: v }) }),
   );
   const toolbar = h(
     'div',
-    { class: 'cal-toolbar', role: 'toolbar', 'aria-label': 'Calendar' },
-    h('button', { type: 'button', class: 'btn small', text: 'Today', title: 'Today (t)', onclick: () => go({ anchor: today() }) }),
-    h('button', { type: 'button', class: 'btn small icon', 'aria-label': 'Previous', title: 'Previous (k)', text: '‹', onclick: () => go({ anchor: stepAnchor(state.view, state.anchor, -1) }) }),
-    h('button', { type: 'button', class: 'btn small icon', 'aria-label': 'Next', title: 'Next (j)', text: '›', onclick: () => go({ anchor: stepAnchor(state.view, state.anchor, 1) }) }),
-    titleEl,
-    h('div', { class: 'cal-views', role: 'group', 'aria-label': 'View' }, viewBtns),
-    h('button', { type: 'button', class: 'btn small', text: 'Find a time…', onclick: () => findTime(ctx, { minutes: cal.settings.meetingMinutes }).then((slot) => slot && newEvent({ start: slot.startLocal, end: slot.endLocal })) }),
-    h('button', { type: 'button', class: 'btn small primary', text: 'New event', title: 'New event (c)', onclick: () => newEvent() }),
+    { class: 'cal-toolbar', role: 'toolbar', 'aria-label': 'Calendar controls' },
+    h(
+      'div',
+      { class: 'cal-nav' },
+      h('button', { type: 'button', class: 'btn ghost small', text: 'Today', title: 'Today (t)', onclick: () => go({ anchor: today() }) }),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous', title: 'Previous (k)', text: '‹', onclick: () => go({ anchor: stepAnchor(state.view, state.anchor, -1, weekDays()) }) }),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next', title: 'Next (j)', text: '›', onclick: () => go({ anchor: stepAnchor(state.view, state.anchor, 1, weekDays()) }) }),
+    ),
+    h(
+      'div',
+      { class: 'cal-actions' },
+      h('div', { class: 'cal-views', role: 'group', 'aria-label': 'View' }, viewBtns),
+      h('button', { type: 'button', class: 'btn ghost small', text: 'Find a time…', onclick: () => findTime(ctx, { minutes: cal.settings.meetingMinutes }).then((slot) => slot && newEvent({ start: slot.startLocal, end: slot.endLocal })) }),
+      h('button', { type: 'button', class: 'btn primary small', text: 'New event', title: 'New event (c)', onclick: () => newEvent() }),
+    ),
   );
   const calList = h('ul', { class: 'cal-list' });
   const side = h('aside', { class: 'cal-side', 'aria-label': 'Calendars' }, h('h2', { text: 'Calendars' }), calList, h('p', { class: 'muted small', text: `Times in ${zone}.` }), h('p', { class: 'muted small' }, h('button', { type: 'button', class: 'linklike', text: 'Keyboard shortcuts', onclick: () => help() })));
   const body = h('div', { class: 'cal-body' });
   const status = h('p', { class: 'muted small cal-status', 'aria-live': 'polite' });
-  root.append(pageHead('Calendar'), toolbar, h('div', { class: 'cal-layout' }, side, h('div', { class: 'cal-main' }, status, body)));
+  root.append(h('div', { class: 'cal-header' }, titleEl, toolbar), h('div', { class: 'cal-layout' }, side, h('div', { class: 'cal-main' }, status, body)));
 
   function renderCalendars() {
     calList.replaceChildren(
@@ -108,8 +120,8 @@ export async function mountCalendar(root, params, ui) {
           },
         });
         const dot = h('span', { class: 'dot', 'aria-hidden': 'true' });
-        if (c.color) dot.style.background = c.color;
-        return h('li', null, h('label', { class: 'check' }, box, dot, h('span', { text: c.name }), c.mayWrite ? null : h('span', { class: 'muted small', text: '(read-only)' })));
+        if (c.color) dot.style.setProperty('--cal-color', c.color);
+        return h('li', null, h('label', { class: 'check' }, box, dot, h('span', { class: 'cal-name', text: c.name }), c.mayWrite ? null : h('span', { class: 'muted small', text: '(read-only)' })));
       }),
     );
   }
@@ -118,7 +130,7 @@ export async function mountCalendar(root, params, ui) {
   const today = () => nowLocal(zone).slice(0, 10);
 
   async function load() {
-    const r = rangeFor(state.view, state.anchor);
+    const r = rangeNow();
     const my = ++state.token;
     status.textContent = 'Loading…';
     try {
@@ -152,7 +164,8 @@ export async function mountCalendar(root, params, ui) {
   function newEvent(at) {
     let times = at;
     if (!times) {
-      const d = state.view === 'day' || rangeFor(state.view, state.anchor).days.includes(today()) ? (state.view === 'day' ? state.anchor : today()) : rangeFor(state.view, state.anchor).days[0];
+      const r = rangeNow();
+      const d = state.view === 'day' || r.days.includes(today()) ? (state.view === 'day' ? state.anchor : today()) : r.days[0];
       const now = nowLocal(zone);
       const workStart = minutesOf(`T${cal.settings.workStart}`);
       const mins = d === now.slice(0, 10) ? Math.max(workStart, minutesOf(now) + 15) : workStart;
@@ -182,9 +195,9 @@ export async function mountCalendar(root, params, ui) {
 
   // ---------- views ----------
   function render() {
-    titleEl.textContent = titleFor(state.view, state.anchor);
+    titleEl.textContent = titleFor(state.view, state.anchor, 1, weekDays());
     for (const b of viewBtns) b.setAttribute('aria-pressed', b.dataset.view === state.view ? 'true' : 'false');
-    const r = rangeFor(state.view, state.anchor);
+    const r = rangeNow();
     const evs = visible();
     state.ordered = [...evs].sort((a, b) => a.startLocal.localeCompare(b.startLocal) || Number(b.allDay) - Number(a.allDay));
     const old = body.querySelector('.cal-scroll');
@@ -237,7 +250,7 @@ export async function mountCalendar(root, params, ui) {
       h('div', { class: 'cal-gutter small muted', text: 'All day' }),
       r.days.map((d) => h('div', { class: 'cal-allday-cell' }, evs.filter((e) => e.allDay && onDay(e, d)).map((e) => eventButton(e, 'chip', h('span', { class: 'name', text: e.title || '(no title)' }))))),
     );
-    const hours = h('div', { class: 'cal-hours', 'aria-hidden': 'true' }, Array.from({ length: 24 }, (_, i) => h('div', { class: 'cal-hour', text: i === 0 ? '' : timeText(`2000-01-01T${String(i).padStart(2, '0')}:00`) })));
+    const hours = h('div', { class: 'cal-hours', 'aria-hidden': 'true' }, Array.from({ length: 24 }, (_, i) => h('div', { class: 'cal-hour', text: i === 0 ? '' : hourText(i) })));
     const cols = r.days.map((d) => {
       const col = h('div', {
         class: `cal-col${d === todayStr ? ' today' : ''}`,
@@ -258,7 +271,11 @@ export async function mountCalendar(root, params, ui) {
         const times = `${timeText(ev.startLocal)} – ${timeText(ev.endLocal)}`;
         const b = eventButton(ev, 'block', [h('span', { class: 'name', text: name }), h('span', { class: 'time', text: short ? timeText(ev.startLocal) : times }), ev.location ? h('span', { class: 'where', text: ev.location }) : null]);
         b.style.top = `${(it.start / 60) * HOUR_PX}px`;
-        b.style.height = `${Math.max(20, ((it.end - it.start) / 60) * HOUR_PX - 2)}px`;
+        const tall = Math.max(narrowMq.matches ? 28 : 20, ((it.end - it.start) / 60) * HOUR_PX - 2);
+        b.style.height = `${tall}px`;
+        // Not enough height for every line: drop the location first, then the time, so nothing is cut in half.
+        if (!short && tall < 62) b.classList.add('tight');
+        if (!short && tall < 42) b.classList.add('tiny');
         // Overlapping events sit side by side. Where one starts half an hour or more after the
         // other, they lie partly on top of each other instead: both names stay readable.
         const clash = laid.filter((o) => o !== it && o.start < it.end && o.end > it.start);
@@ -352,9 +369,9 @@ export async function mountCalendar(root, params, ui) {
       case 'view-month':
         return go({ view: 'month' });
       case 'next':
-        return go({ anchor: stepAnchor(state.view, state.anchor, 1) });
+        return go({ anchor: stepAnchor(state.view, state.anchor, 1, weekDays()) });
       case 'prev':
-        return go({ anchor: stepAnchor(state.view, state.anchor, -1) });
+        return go({ anchor: stepAnchor(state.view, state.anchor, -1, weekDays()) });
       case 'next-event':
       case 'prev-event': {
         if (!state.ordered.length) return undefined;
@@ -420,6 +437,13 @@ export async function mountCalendar(root, params, ui) {
   const poll = setInterval(() => {
     if (!document.hidden) void load();
   }, 120_000);
+  // Phone width crossed 600px: week view switches between 3 and 7 days, so reload the range.
+  const onNarrow = () => {
+    state.scrolled = false;
+    render();
+    void load();
+  };
+  narrowMq.addEventListener('change', onNarrow);
 
   renderCalendars();
   history.replaceState(null, '', `#/calendar?view=${state.view}&date=${state.anchor}`);
@@ -434,6 +458,7 @@ export async function mountCalendar(root, params, ui) {
     },
     cleanup() {
       document.removeEventListener('keydown', onKey);
+      narrowMq.removeEventListener('change', onNarrow);
       clearInterval(tick);
       clearInterval(poll);
       clearTimeout(pendingTimer);
