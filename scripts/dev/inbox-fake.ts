@@ -16,6 +16,9 @@ import { startDashboard } from '../../src/dashboard/server.ts';
 import { Supervisor } from '../../src/dashboard/supervisor.ts';
 import { AgentFakeJmapServer } from '../../test/helpers/agent-fake-jmap.ts';
 import { agentRawConfig, TEST_JMAP_PASS_ENV, TEST_JMAP_USER_ENV } from '../../test/helpers/agent-fakes.ts';
+import type { FakeAgentProvider, FakeRespondContext, FakeTurnSpec } from '../../src/agent/fake-provider.ts';
+import type { AgentRuntime } from '../../src/agent/runtime.ts';
+import { Store } from '../../src/store/store.ts';
 
 const ADMIN_PASSWORD = 'dev-inbox-password';
 const HOST = '127.0.0.1';
@@ -117,15 +120,53 @@ function seed(s: AgentFakeJmapServer): void {
   }
 }
 
+/**
+ * A stand-in AI for the dev server. Every answer says it is fake, so nobody mistakes it for a
+ * real model. It looks at the prompt to tell the AI features apart.
+ */
+function fakeAi(ctx: FakeRespondContext): FakeTurnSpec {
+  const text = ctx.messages.map((m) => m.content ?? '').join('\n');
+  const lastUser = [...ctx.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+  if (ctx.tools.length > 0) {
+    // Ask AI. "demo action" shows a pending action with Allow / Decline.
+    const last = ctx.messages[ctx.messages.length - 1];
+    if (/demo action/i.test(lastUser) && last.role === 'user') return { content: null, toolCalls: [{ name: 'archive', arguments: { email_id: 'M1' } }] };
+    if (last.role === 'tool') return '[Fake AI] I would archive "Project kickoff" for you. Allow or decline it below.';
+    return `[Fake AI] This dev server has no real model. You asked: "${lastUser.slice(0, 120)}". Type "demo action" to see an action that waits for your OK.`;
+  }
+  if (text.includes('messages the owner sent')) return '- [Fake AI] Short, friendly sentences\n- [Fake AI] Signs off with "Cheers"';
+  if (text.includes('Suggest 3 different short replies')) return JSON.stringify(['[Fake AI] Sounds good, thanks!', '[Fake AI] Let me check and get back to you.', '[Fake AI] Can we talk tomorrow?']);
+  if (text.includes('Summarize it as JSON')) return JSON.stringify({ asked: ['[Fake AI] A made-up request from the thread'], decisions: ['[Fake AI] A made-up decision'], deadlines: ['[Fake AI] Friday (made up)'] });
+  if (text.includes('The next few words')) return 'and I will follow up (fake)';
+  if (text.includes('You edit email text')) return '[Fake AI rewrite] This is placeholder text from the fake model, not a real rewrite.';
+  if (text.includes('You write email for the mailbox owner')) {
+    const ask = /that does this: ([\s\S]*)$/.exec(text)?.[1]?.trim() ?? '';
+    return `Hi,\n\n[Fake AI draft: this dev server has no real model.] You asked for: ${ask.slice(0, 200)}\n\nCheers`;
+  }
+  return '[Fake AI] Done.';
+}
+
 const password = randomBytes(18).toString('base64url');
 const server = new AgentFakeJmapServer({ username: 'owner@example.test', password, mdn: true, maxDelayedSend: 7 * 86_400 });
 await server.start();
 seed(server);
+// Something "sent" for the style guide, and a reply draft the worker "wrote" for Project kickoff.
+server.addEmail({ mailboxId: server.sentId, subject: 'Lunch', from: { email: 'owner@example.test' }, to: [{ email: 'bo@example.test' }], text: 'Hey Bo, lunch Tuesday? Cheers, O.', keywords: ['$seen'] });
+const devDraftId = server.addEmail({
+  mailboxId: server.draftsId,
+  keywords: ['$draft', '$seen'],
+  subject: 'Re: Project kickoff',
+  from: { email: 'owner@example.test' },
+  to: [{ email: 'ann@example.test' }],
+  text: 'Hi Ann,\n\nMonday works for me. (Made-up draft from the fake worker.)\n\nCheers',
+  threadId: 'T1',
+});
 
 const raw = agentRawConfig(server, dir);
 raw.worker.enabled = false;
 raw.snooze = { enabled: true };
 raw.inbox = {
+  ai: { autocomplete: true },
   splitTabs: [
     { id: 'inbox', name: 'Inbox', type: 'other' },
     { id: 'needs-reply', name: 'Needs Reply', type: 'label', label: 'needs-reply' },
@@ -144,6 +185,28 @@ const sup = new Supervisor({
 });
 const dash = await startDashboard({ supervisor: sup, adminPassword: ADMIN_PASSWORD, host: HOST, port: portArg(), log });
 await sup.start();
+
+// The fake worker's summary and draft for Project kickoff (the real worker is off here).
+{
+  const store = new Store(raw.worker.dbPath);
+  try {
+    store.saveSummary({ emailId: 'M2', contentHash: 'dev', summary: '[Fake AI] Ann is following up on the kickoff and wants a time on Monday.', provider: 'fake', model: 'fake' });
+    const runId = store.createRun({ kind: 'sync' });
+    const claim = store.claimAutoDraft({ sourceEmailId: 'M2', threadKey: 'thread:T1', messageId: '<dev-draft@example.test>', toText: 'ann@example.test', subject: 'Re: Project kickoff', runId });
+    if (claim) store.markAutoDraft(claim.id, { status: 'created', draftEmailId: devDraftId });
+  } finally {
+    store.close();
+  }
+}
+
+// Give every runtime the supervisor makes (it makes a new one when settings change) the fake AI.
+const attachFakeAi = () => {
+  const mail = (sup as unknown as { mail: { runtime: AgentRuntime } | null }).mail;
+  const provider = mail?.runtime.provider as FakeAgentProvider | undefined;
+  if (provider && provider.name === 'fake' && !provider.respond) provider.respond = fakeAi;
+};
+attachFakeAi();
+setInterval(attachFakeAi, 500).unref();
 
 console.log('');
 console.log(`Fake inbox: ${dash.url}/#/inbox`);
