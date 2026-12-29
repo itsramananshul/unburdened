@@ -30,6 +30,11 @@ services:
       # UNBURDENED_JMAP_PASS: ""
       # UNBURDENED_API_KEY: ""
       # UNBURDENED_AGENT_TOKEN: ""
+      # Optional. Enable Bulwark tag sync without editing config.json; a value set here wins
+      # over the bulwark section in the config file. Needs a JMAP basic-auth mail server.
+      # UNBURDENED_BULWARK_URL: "https://email.example.com"
+      # UNBURDENED_BULWARK_USERNAME: "you@example.com"
+      # UNBURDENED_BULWARK_SERVER_URL: "https://mail.example.com"
     volumes:
       - unburdened-data:/data
 

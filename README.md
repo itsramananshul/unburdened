@@ -476,8 +476,8 @@ email you made for testing. Every change is in the audit log and can be undone (
   to. Sends wait in an undo window (`agent.undoSendSeconds`, default 10) before they go out.
 - Permanent delete and empty trash always ask first, even when you asked for them.
 - Tags are keywords `$label:<id>`. Bulwark only lists tags saved in its settings, so add a
-  `bulwark` section (see Configuration) to have new tags added there too. Folders are ordinary
-  mailboxes. Sent mail is filed in your Sent folder.
+  `bulwark` section (see Configuration), or set `UNBURDENED_BULWARK_URL`, to have new tags added
+  there too. Folders are ordinary mailboxes. Sent mail is filed in your Sent folder.
 
 ## What works today
 
@@ -738,7 +738,7 @@ Top-level sections:
 | `snooze` | `enabled`, `parent` (default `"Snoozed"`), `options`: `{ "id", "name", "kind": "today" \| "tomorrow" \| "this-weekend" \| "next-week" \| "next-month", "time": "HH:MM", "afterMinutes" }`. Without `options` the five default folders are used: Later Today (17:00, +60 min if past), Tomorrow (08:00), This Weekend (09:00), Next Week (08:00), Next Month (08:00). |
 | `followUps` | `enabled`, `businessDays` (default 3), `minConfidence` (default `labels.defaultMinConfidence`), `rules`: `{ "id", "asks": true \| false, "match": { ... }, "reason" }`. Rules may match `body`. |
 | `briefing` | `enabled`, `time` (default `"08:00"` local), `from` and `to` email addresses (required when enabled), `needsReplyLabel` (default `"needs-reply"`), `deadlineLabel` (default `"deadline"`), `maxItems` (default 10). |
-| `bulwark` | Optional. Keeps the agent's tags in the Bulwark webmail tag list: `url` (Bulwark's address), optional `serverUrl` (the JMAP address as Bulwark knows it, default `jmap.baseUrl`), optional `username` (the login exactly as you type it into Bulwark, default the JMAP user; Bulwark keeps settings per spelling, so `Me@example.com` and `me@example.com` are different), `enabled` (default true when present). Needs `jmap` basic auth (the same login signs in to Bulwark) and Bulwark's settings sync (`SETTINGS_SYNC_ENABLED=true`). Only adds tags. See [docs-agent.md](docs-agent.md). |
+| `bulwark` | Optional. Keeps the agent's tags in the Bulwark webmail tag list: `url` (Bulwark's address), optional `serverUrl` (the JMAP address as Bulwark knows it, default `jmap.baseUrl`), optional `username` (the login exactly as you type it into Bulwark, default the JMAP user; Bulwark keeps settings per spelling, so `Me@example.com` and `me@example.com` are different), `enabled` (default true when present). Needs `jmap` basic auth (the same login signs in to Bulwark) and Bulwark's settings sync (`SETTINGS_SYNC_ENABLED=true`). Only adds tags. In Docker you can set this up without a config section using `UNBURDENED_BULWARK_URL`, `UNBURDENED_BULWARK_USERNAME` and `UNBURDENED_BULWARK_SERVER_URL` (see Environment variables). See [docs-agent.md](docs-agent.md). |
 | `webhook` | `enabled` (default false), `url` (http/https, no credentials in the URL), `secretEnv` (default `"UNBURDENED_WEBHOOK_SECRET"`), `timeoutMs` (default 5000). |
 | `filing` | `enabled` (default true when the section is present), `rules`: `{ "id", "approved", "folder", "action": "move" \| "copy", "labels": [...], "rules": [...], "note" }`. `folder` is a path like `"Reading/Newsletters"` (created if missing; not Inbox). `move` (default) adds the folder and removes Inbox; `copy` adds the folder and keeps Inbox. Each rule needs at least one label or top-level rule id. Only `approved: true` rules act; others log what they would do. |
 | `summaries` | `enabled` (default true when the section is present), `maxChars` (default 140, 40 to 500). One stored line per new incoming email. |
@@ -766,6 +766,9 @@ never printed, logged or stored.
 | `UNBURDENED_SECRET_KEY` | Encrypts `secrets.enc`, where the dashboard stores passwords and keys. Required for the dashboard. |
 | `UNBURDENED_DASHBOARD_HOST`, `UNBURDENED_DASHBOARD_PORT` | Optional. Override `dashboard.host` and `dashboard.port`. |
 | `UNBURDENED_AGENT_HOST` | Optional. Address the agent API and MCP server listen on, overriding the loopback-only `api.host` / `mcp.host` (`0.0.0.0` in the Docker image, so the published ports work). |
+| `UNBURDENED_BULWARK_URL` | Optional. Bulwark web address, e.g. `https://email.example.com`. When set and non-empty, the Bulwark tag sync is enabled with this URL, even without a `bulwark` section in the config file. Must be http or https with no credentials in the URL; an invalid value logs a warning and is ignored. Wins over `bulwark.url` in the config file. Needs `jmap` basic auth. |
+| `UNBURDENED_BULWARK_USERNAME` | Optional. Bulwark login exactly as typed in Bulwark (case-sensitive, Bulwark keeps settings per spelling). Wins over `bulwark.username`. |
+| `UNBURDENED_BULWARK_SERVER_URL` | Optional. The JMAP address as Bulwark knows it (`bulwark.serverUrl`). Defaults to `jmap.baseUrl` when Bulwark is enabled. Wins over `bulwark.serverUrl`. Must be http or https with no credentials in the URL; an invalid value logs a warning and is ignored. |
 | Names in `jmap.auth` (example: `UNBURDENED_JMAP_USER`, `UNBURDENED_JMAP_PASS`, or `UNBURDENED_JMAP_TOKEN` for bearer auth) | Always required. |
 | Name in `ai.apiKeyEnv` (default `UNBURDENED_API_KEY`) | Required for `openai-compatible` unless `ai.apiKeyEnv` is `null`. |
 | Name in `webhook.secretEnv` (default `UNBURDENED_WEBHOOK_SECRET`) | Required when `webhook.enabled` is true. Used to compute the `X-Unburdened-Signature: sha256=<hex>` HMAC header over the exact POST body. |
